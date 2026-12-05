@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug builds only: feed a WAV through the wake word pipeline from adb (see WakeSelfTest.kt). -->
+        <receiver
+            android:name=".wake.WakeSelfTestReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="dev.frizz.tablet.debug.WAKE_SELFTEST" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

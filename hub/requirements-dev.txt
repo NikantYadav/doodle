@@ -1,0 +1,6 @@
+-r requirements.txt
+uvicorn[standard]
+pytest
+pytest-asyncio
+websockets
+sounddevice

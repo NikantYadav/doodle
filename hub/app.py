@@ -19,6 +19,28 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 app = FastAPI(title="Frizz hub", docs_url=None, redoc_url=None, openapi_url=None)
 
 
+class _VercelPathFix:
+    """vercel.json rewrites every /api/<x> to the single function /api/index?__path=<x>.
+    Depending on the runtime, the app may see the function path instead of the original one,
+    so restore the original path from __path (and drop __path from the query string)."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") in ("http", "websocket"):
+            from urllib.parse import parse_qsl, urlencode
+            pairs = parse_qsl(scope.get("query_string", b"").decode("latin-1"), keep_blank_values=True)
+            orig = [v for k, v in pairs if k == "__path"]
+            if orig:
+                rest = [(k, v) for k, v in pairs if k != "__path"]
+                if scope.get("path", "").rstrip("/") in ("/api/index", "/api/index.py", ""):
+                    path = "/api/" + orig[-1].lstrip("/")
+                    scope = dict(scope, path=path, raw_path=path.encode())
+                scope = dict(scope, query_string=urlencode(rest).encode())
+        await self.inner(scope, receive, send)
+
+
 @app.exception_handler(StarletteHTTPException)
 async def _http_exc(request: Request, exc: StarletteHTTPException):
     body = {"error": exc.detail}
@@ -37,6 +59,12 @@ def base_url(request: Request) -> str:
 for _p in get_registry().plugins.values():
     if getattr(_p, "router", None) is not None:
         app.include_router(_p.router, prefix=f"/api/{_p.name}")
+
+
+@app.get("/api/health-public")
+async def health_public():
+    """Unauthenticated liveness check (no details): open the hub URL in a browser to see it's up."""
+    return {"ok": True, "service": "frizz-hub"}
 
 
 @app.get("/api/health", dependencies=[Depends(require_key)])
@@ -161,3 +189,7 @@ async def events(since: int = Query(default=0)):
     ctx = make_ctx()
     now_ms = config.now_ms()
     return {"events": await due_events(ctx, since, now_ms), "now": now_ms}
+
+
+# Wrap last so it sees requests before routing.
+app = _VercelPathFix(app)  # type: ignore[assignment]

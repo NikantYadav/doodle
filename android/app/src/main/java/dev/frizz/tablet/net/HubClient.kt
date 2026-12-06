@@ -22,6 +22,8 @@ class HubClient(
         var u = baseUrlProvider().trim().trimEnd('/')
         if (u.isEmpty()) throw HubException("Hub URL not set")
         if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://$u"
+        // People often paste ".../api" or ".../api/health"; the hub URL must be just the origin.
+        u = u.replace(Regex("(/api)(/.*)?$"), "").trimEnd('/')
         return u
     }
 

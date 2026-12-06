@@ -20,8 +20,11 @@ app = FastAPI(title="Frizz hub", docs_url=None, redoc_url=None, openapi_url=None
 
 
 @app.exception_handler(StarletteHTTPException)
-async def _http_exc(_: Request, exc: StarletteHTTPException):
-    return JSONResponse({"error": exc.detail}, status_code=exc.status_code, headers=getattr(exc, "headers", None))
+async def _http_exc(request: Request, exc: StarletteHTTPException):
+    body = {"error": exc.detail}
+    if exc.status_code == 404:
+        body["path"] = request.url.path  # shows which URL actually reached the hub (helps debug a wrong Hub URL)
+    return JSONResponse(body, status_code=exc.status_code, headers=getattr(exc, "headers", None))
 
 
 def base_url(request: Request) -> str:

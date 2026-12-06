@@ -13,8 +13,9 @@ The interface with the tablet is defined in `../CONTRACT.md`. All requests need 
 
 ```
 api/index.py        Vercel entrypoint (exposes `app`)
-app.py              routes: /api/health /api/session /api/tools/{name} /api/events (+ plugin routers)
+app.py              routes: /api/health /api/session /api/keys /api/keys/report /api/tools/{name} /api/events (+ plugin routers)
 registry.py         BasePlugin + auto-discovery of plugins/*
+keypool.py          Gemini key pool: usage ledger, selection, cooldowns, failover (GEMINI_API_KEYS)
 session.py          system prompt + Live `setup` builder (JSON Schema -> Gemini schema)
 gemini.py           ephemeral token minting, text/JSON generation, Google Search grounding
 device_tools.py     declarations of tablet-side tools (target "device")
@@ -55,7 +56,7 @@ Needs PortAudio for `sounddevice` (`sudo pacman -S portaudio` / `apt install lib
    `KV_REST_API_URL` and `KV_REST_API_TOKEN` automatically. (Without it the hub falls back to `/tmp`, which is wiped on
    cold starts: you would lose the Spotify login, reminders and memory. `/api/health` shows `"store": "ephemeral-tmp"` in that case.)
 4. **Env vars** (Project Settings -> Environment Variables, or `vercel env add NAME production`): `FRIZZ_DEVICE_KEY`,
-   `GEMINI_API_KEY`, `FRIZZ_TZ`, `HOME_LOCATION` (or `HOME_LAT`/`HOME_LON`), and the Spotify ones below. See `.env.example`.
+   `GEMINI_API_KEY` (and optionally `GEMINI_API_KEYS`, `GEMINI_KEY_LIMITS`), `FRIZZ_TZ`, `HOME_LOCATION` (or `HOME_LAT`/`HOME_LON`), and the Spotify ones below. See `.env.example`.
 5. `vercel --prod`. Check: `curl -H "X-Frizz-Key: ..." https://<domain>/api/health`.
 6. Put `https://<domain>` and the same key into the tablet app.
 
@@ -76,7 +77,8 @@ and then queues / plays / saves a playlist. Library calls use `/me/library`, pla
 
 ## Gemini notes
 
-* Models (env): `GEMINI_LIVE_MODEL` (default `gemini-4-live`), `GEMINI_TEXT_MODEL` (default `gemini-4-hydrogen`).
+* Models (env): ordered fallback lists `GEMINI_TEXT_MODELS` and `GEMINI_LIVE_MODELS` (see "Model fallback" below). The legacy
+  single `GEMINI_LIVE_MODEL` / `GEMINI_TEXT_MODEL` still work (they become the first entry).
 * `/api/session` mints a single-use token (30 min expiry, 2 min to start the session) via `client.auth_tokens.create`.
   The token is **locked to the model and AUDIO output**; the rest of the setup (system prompt, tools, voice) is supplied by the client
   as in CONTRACT.md. If a locked token is rejected the hub retries unlocked; `FRIZZ_LOCK_TOKEN=0` or `?lock=false` forces unlocked.
@@ -86,6 +88,61 @@ and then queues / plays / saves a playlist. Library calls use `/me/library`, pla
 * `gemini-4-live` runs function calls NON_BLOCKING by default; the hub marks every declaration `behavior: BLOCKING` so the model waits
   for the tablet's tool response (`FRIZZ_TOOL_BEHAVIOR` to change/omit).
 * `web_search` is a hub tool (separate grounded `generate_content` call), so Live never needs native Search + functions together.
+
+## Multiple Gemini keys (rotation + failover)
+
+Set `GEMINI_API_KEYS=keyA,keyB,keyC` (the old single `GEMINI_API_KEY` still works and is merged in; duplicates are ignored).
+Every Gemini call (the ephemeral Live token for `/api/session`, `web_search`, Spotify `recommend`) goes through `keypool`:
+
+* **Selection**: see "Model fallback" below. Within one model, keys that are cooling down, flagged invalid, or at/over their
+  limit are skipped; of the rest the hub picks the lowest utilisation (max of minute% and day%, plus sessions% when minting a
+  Live token), ties go to the least recently used key.
+* **Limits**: `GEMINI_KEY_LIMITS=rpm=10,rpd=500,sessions_per_day=200` is the default budget per key (`0` = unlimited; built-in
+  `rpm=10,rpd=250,sessions_per_day=100`), used for every model without its own entry in `GEMINI_MODEL_LIMITS`. They are the hub's
+  own conservative budget, not Google's: check the AI Studio rate limit page for your real numbers. Daily counters use the
+  **America/Los_Angeles** day because Google resets daily quotas at midnight Pacific time.
+* **Errors** (scoped to the (key, model) pair that failed): 429 / `RESOURCE_EXHAUSTED` -> cooldown of the error's `retryDelay`
+  (else 60 s), or until next Pacific midnight for daily quotas; 5xx -> 15 s. 401/403/"API key not valid" cools the **whole key**
+  (all models) for 6 h and shows `invalid` in `/api/keys`. 404 / `NOT_FOUND` / "is not found" / "not supported for generateContent"
+  marks the **model** unavailable for 24 h for all keys (a warning is logged; keys are not blamed). A failed call is retried
+  automatically on the next key, then the next model. When nothing is usable `/api/session` answers
+  `503 All Gemini keys are rate limited; next available in N s`.
+* **Tablet failures**: the Live WebSocket goes straight from the tablet to Google, so the hub cannot see its errors. The
+  tablet calls `POST /api/keys/report` and retries with `GET /api/session?exclude=<key_id>` (see `../CONTRACT.md`). The report
+  may carry `model`; if it does not, the hub uses the model it last minted for that `key_id` (remembered ~35 min).
+* **Ledger**: counters (`INCR` + `EXPIRE`) and key state live in the store, so all serverless instances share them
+  (use Upstash on Vercel; the `/tmp` fallback is per instance). Check it with `GET /api/keys` or `/api/health`.
+* **Secrecy**: keys are identified only by `key_id` = first 8 hex chars of sha256(key); raw keys are never stored, logged
+  or returned (and are scrubbed from error messages).
+* **Important**: Gemini rate limits are per Google Cloud *project*, not per key. Keys created in the same project share one
+  quota and rotating them achieves nothing. Create each key in its own project (see `../SETUP.md`), and make sure your
+  usage complies with Google's Gemini API terms.
+
+## Model fallback
+
+Gemini free-tier quotas are per (project, **model**), so the pool rotates over (key, model) pairs. Order of preference:
+**quality first, then keys, then models**: the hub takes the first model in the list and uses its least-utilised usable key; only
+when no key can serve that model does it move to the next one. Applies to text calls (`generate_text`, `web_search`, Spotify
+`recommend`) and to Live session minting (the minted token is locked to the chosen model and `setup.model` matches it;
+`/api/session` also returns `model`).
+
+| Env | Default |
+|---|---|
+| `GEMINI_TEXT_MODELS` | `gemini-3.5-flash-lite,gemini-3.8-flash,gemini-4-hydrogen,gemini-3.6-flash,gemini-3-flash-preview` |
+| `GEMINI_LIVE_MODELS` | `gemini-4-live,gemini-3.8-live,gemini-3.1-flash-live-preview` |
+| `GEMINI_MODEL_LIMITS` | `gemini-3.5-flash-lite:rpm=12,rpd=400;gemini-3.8-flash:rpm=4,rpd=16;gemini-4-hydrogen:rpm=4,rpd=16;gemini-3.6-flash:rpm=4,rpd=16;gemini-3-flash-preview:rpm=4,rpd=16` (+ Live models unlimited) |
+
+* The lists are yours to edit; the defaults deliberately exclude Gemma, 2.x and every "lite" model except 3.5 Flash Lite.
+* Back-compat: `GEMINI_TEXT_MODEL` / `GEMINI_LIVE_MODEL` (singular) still work: when the list var is unset the single model
+  becomes the first entry, followed by the defaults (minus duplicates).
+* The default limits are about 80% of the free-tier dashboard (3.5 Flash Lite 15 RPM / 500 RPD; the other text models 5 RPM /
+  20 RPD; Live models have no request caps). `GEMINI_MODEL_LIMITS` entries override the built-ins field by field.
+* IDs were checked against `GET /v1beta/models` (Dec 2026). The API has no `gemini-3-flash` or `gemini-3-flash-live`: the
+  "3 Flash" text model is `gemini-3-flash-preview` and the 3.x Flash Live model is `gemini-3.1-flash-live-preview`. To check
+  yours: `curl -H "x-goog-api-key: $KEY" "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"` and look at
+  `supportedGenerationMethods` (`generateContent` for text, `bidiGenerateContent` for Live).
+* `GET /api/keys` shows each key's usage / limits / cooldown per model, plus `models: [{model, available_keys,
+  unavailable_reason, active}]`; `/api/health` reports `active_text_model` / `active_live_model` (what would be picked now).
 
 ## Adding a plugin
 
@@ -123,7 +180,7 @@ Device tools (executed on the tablet) are declared in `device_tools.py`.
 | spotify | play, pause, resume, next, previous, set_spotify_volume, whats_playing, like_current_song, unlike_current_song, list_my_playlists, play_my_playlist, add_current_to_playlist, recommend |
 | memory | remember, forget, recall (facts also injected into the system prompt) |
 | reminders | add_reminder, list_reminders, delete_reminder (served at `/api/events`) |
-| search | web_search (needs `GEMINI_API_KEY`) |
+| search | web_search (needs `GEMINI_API_KEY` or `GEMINI_API_KEYS`) |
 | weather | get_weather (Open-Meteo, no key) |
 | info | get_time |
 | device (tablet) | set_timer, cancel_timer, set_volume, set_brightness, open_app, stop_listening, get_device_status |

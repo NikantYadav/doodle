@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import inspect
-from typing import Any
+from typing import Any, Optional
 
 import config
 from ctx import Ctx
@@ -65,11 +65,12 @@ async def build_system_prompt(ctx: Ctx, registry: Registry) -> str:
     return "\n\n".join(parts)
 
 
-async def build_setup(ctx: Ctx, registry: Registry) -> dict:
+async def build_setup(ctx: Ctx, registry: Registry, model: Optional[str] = None) -> dict:
+    """`model` = the Live model keypool chose for this session (must equal the token's locked model)."""
     voice = config.env("FRIZZ_VOICE", "Kore")
     decls = [declaration(t) for t in registry.all_tools()]
     return {
-        "model": f"models/{config.live_model()}",
+        "model": f"models/{model or config.live_model()}",
         "generationConfig": {
             "responseModalities": ["AUDIO"],
             "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}},

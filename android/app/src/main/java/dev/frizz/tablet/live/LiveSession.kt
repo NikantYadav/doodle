@@ -22,7 +22,8 @@ interface LiveListener {
     fun onClosed(code: Int, reason: String, error: Throwable?)
 }
 
-class LiveException(message: String) : IOException(message)
+/** [code] = HTTP status or WebSocket close code when known (0 otherwise). */
+class LiveException(message: String, val code: Int = 0) : IOException(message)
 
 /**
  * One Gemini Live WebSocket. Handles text AND binary frames (the server may send JSON in binary frames).
@@ -55,7 +56,12 @@ class LiveSession(http: OkHttpClient) {
 
             private fun handle(raw: String) {
                 val m = LiveMessages.parseServerMessage(raw)
-                if (m.error != null && !setupDone) return
+                if (m.error != null && !setupDone) {
+                    // an {"error":...} frame before setup is fatal (quota / bad key); unparseable frames are ignored
+                    if (m.error.startsWith(LiveMessages.SERVER_ERROR_PREFIX))
+                        ready.completeExceptionally(LiveException(m.error))
+                    return
+                }
                 if (m.setupComplete && !setupDone) {
                     setupDone = true
                     ready.complete(Unit)
@@ -78,13 +84,13 @@ class LiveSession(http: OkHttpClient) {
                     if (response != null) append(" (HTTP ${response.code})")
                     if (!detail.isNullOrBlank()) append(": $detail")
                 }
-                finish(response?.code ?: 0, msg, LiveException(msg))
+                finish(response?.code ?: 0, msg, LiveException(msg, response?.code ?: 0))
             }
 
             private fun finish(code: Int, reason: String, err: Throwable?) {
                 if (!closed.compareAndSet(false, true)) return
                 if (!ready.isCompleted) {
-                    ready.completeExceptionally(err ?: LiveException("Closed before setup complete ($code $reason)"))
+                    ready.completeExceptionally(err ?: LiveException("Closed before setup complete ($code $reason)", code))
                 } else {
                     listener.onClosed(code, reason, err)
                 }

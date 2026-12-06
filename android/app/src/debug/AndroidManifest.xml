@@ -9,5 +9,9 @@
                 <action android:name="dev.frizz.tablet.debug.WAKE_SELFTEST" />
             </intent-filter>
         </receiver>
+        <receiver android:name=".debug.DemoReceiver" android:exported="true">
+            <intent-filter><action android:name="dev.frizz.tablet.debug.DEMO" /></intent-filter>
+        </receiver>
+        <provider android:name=".debug.DemoHooks" android:authorities="dev.frizz.tablet.demohooks" android:exported="false" />
     </application>
 </manifest>

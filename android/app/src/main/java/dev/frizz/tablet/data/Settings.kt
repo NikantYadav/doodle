@@ -18,9 +18,28 @@ data class Settings(
     val muteWhileSpeaking: Boolean = true,
     val nightDim: Boolean = true,
     val idleTimeoutSec: Int = 12,
+    /** "dark" (default), "light" or "system". */
+    val theme: String = THEME_DARK,
+    /** Night mode window (local hours, start inclusive, end exclusive; wraps midnight). */
+    val nightStartHour: Int = 22,
+    val nightEndHour: Int = 7,
+    val use24h: Boolean = true,
 ) {
     val configured: Boolean get() = hubUrl.isNotBlank() && deviceKey.isNotBlank()
     val wakeWordEnabled: Boolean get() = wakeWord != WakeModels.OFF
+
+    /** True when [hour] (0..23) is inside the night window. */
+    fun isNightHour(hour: Int): Boolean = when {
+        nightStartHour == nightEndHour -> false
+        nightStartHour < nightEndHour -> hour in nightStartHour until nightEndHour
+        else -> hour >= nightStartHour || hour < nightEndHour
+    }
+
+    companion object {
+        const val THEME_DARK = "dark"
+        const val THEME_LIGHT = "light"
+        const val THEME_SYSTEM = "system"
+    }
 }
 
 /** SharedPreferences-backed settings, readable synchronously from receivers/services. */
@@ -43,6 +62,11 @@ class SettingsStore private constructor(ctx: Context) {
         muteWhileSpeaking = prefs.getBoolean("muteWhileSpeaking", true),
         nightDim = prefs.getBoolean("nightDim", true),
         idleTimeoutSec = prefs.getInt("idleTimeoutSec", 12),
+        theme = (prefs.getString("theme", Settings.THEME_DARK) ?: Settings.THEME_DARK)
+            .takeIf { it in listOf(Settings.THEME_DARK, Settings.THEME_LIGHT, Settings.THEME_SYSTEM) } ?: Settings.THEME_DARK,
+        nightStartHour = prefs.getInt("nightStartHour", 22).coerceIn(0, 23),
+        nightEndHour = prefs.getInt("nightEndHour", 7).coerceIn(0, 23),
+        use24h = prefs.getBoolean("use24h", true),
     )
 
     fun save(s: Settings) {
@@ -54,6 +78,10 @@ class SettingsStore private constructor(ctx: Context) {
             .putBoolean("muteWhileSpeaking", s.muteWhileSpeaking)
             .putBoolean("nightDim", s.nightDim)
             .putInt("idleTimeoutSec", s.idleTimeoutSec)
+            .putString("theme", s.theme)
+            .putInt("nightStartHour", s.nightStartHour)
+            .putInt("nightEndHour", s.nightEndHour)
+            .putBoolean("use24h", s.use24h)
             .apply()
         _flow.value = load()
     }

@@ -41,9 +41,11 @@ async def health():
     reg = get_registry()
     st = store_mod.get_store()
     try:
-        keys_summary = keypool.summarise(await keypool.snapshot("session"))
+        keys_summary = await keypool.keys_summary()
+        active = await keypool.active_models()
     except Exception as e:  # noqa: BLE001  - health must not fail because the ledger is unreachable
         keys_summary = {"total": len(keypool.configured_keys()), "error": keypool.scrub(f"{type(e).__name__}: {e}")[:200]}
+        active = {"text": None, "live": None}
     return {
         "ok": True,
         "plugins": [p.name for p in reg.enabled_plugins()],
@@ -54,8 +56,12 @@ async def health():
         "store": st.backend,
         "gemini_key": bool(keypool.configured_keys()),
         "gemini_keys": keys_summary,
-        "live_model": config.live_model(),
-        "text_model": config.text_model(),
+        "live_model": config.live_model(),   # preferred (first in GEMINI_LIVE_MODELS)
+        "text_model": config.text_model(),   # preferred (first in GEMINI_TEXT_MODELS)
+        "active_live_model": active["live"],  # what GET /api/session would pick right now (null = none usable)
+        "active_text_model": active["text"],  # what the next text call would use right now
+        "live_models": config.live_models(),
+        "text_models": config.text_models(),
         "tz": config.env("FRIZZ_TZ", "Asia/Kolkata"),
     }
 
@@ -64,19 +70,22 @@ async def health():
 async def get_session(request: Request, lock: bool = Query(default=True), exclude: Optional[str] = Query(default=None)):
     reg = get_registry()
     ctx = make_ctx(base_url(request))
-    setup = await session_mod.build_setup(ctx, reg)
     want_lock = lock and config.env("FRIZZ_LOCK_TOKEN", "1") != "0"
     try:
-        tok, key_id = await keypool.run(
-            lambda: gemini.mint_token(config.live_model(), lock=want_lock), kind="session", exclude=exclude
+        # preferred Live model on the least-utilised usable key; next model only if no key can serve it
+        tok, key_id, model = await keypool.run_models(
+            lambda m: gemini.mint_token(m, lock=want_lock), config.live_models(), kind="session", exclude=exclude
         )
     except keypool.AllKeysExhausted as e:
         return JSONResponse({"error": str(e), "retry_after": e.retry_after}, status_code=503,
                             headers={"Retry-After": str(e.retry_after)})
-    except gemini.GeminiError as e:
+    except Exception as e:  # noqa: BLE001  - GeminiError or a raw SDK error; never leak a key in the message
         return JSONResponse({"error": keypool.scrub(e)}, status_code=502)
+    await keypool.note_minted(key_id, model)
+    setup = await session_mod.build_setup(ctx, reg, model)  # setup.model == the model the token is locked to
     return {
         "key_id": key_id,
+        "model": model,
         "token": tok["name"],
         "ws_url": gemini.ws_url(tok["name"], tok["api_version"]),
         "setup": setup,
@@ -89,12 +98,13 @@ class KeyReport(BaseModel):
     key_id: str
     error: str = ""
     code: Optional[int] = None
+    model: Optional[str] = None  # optional: the Live model the tablet was using (else inferred from the minted record)
 
 
 @app.post("/api/keys/report", dependencies=[Depends(require_key)])
 async def report_key(body: KeyReport):
     """The tablet reports a Live WebSocket failure for the key it was given (see CONTRACT.md)."""
-    res = await keypool.report(body.key_id, body.error, body.code)
+    res = await keypool.report(body.key_id, body.error, body.code, body.model)
     if res is None:
         return JSONResponse({"error": "unknown key_id"}, status_code=404)
     return res

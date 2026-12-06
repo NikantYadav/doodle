@@ -94,6 +94,7 @@ async def mint_token(model: str, lock: bool = True) -> dict:
             except Exception as e:  # noqa: BLE001
                 # Quota / auth / 5xx problems belong to the KEY, not to the version/lock combination:
                 # stop here so keypool can cool the key down and fail over, instead of burning 3 more requests.
+                # (A model-not-found is NOT in FAILOVER_KINDS on purpose: the model may exist on the other API version.)
                 if keypool.classify(e).kind in keypool.FAILOVER_KINDS:
                     raise _wrap(e, "could not mint ephemeral token: ") from e
                 attempts.append(keypool.scrub(f"{ver}/{'locked' if locked else 'unlocked'}: {type(e).__name__}: {str(e)[:200]}"))
@@ -116,11 +117,13 @@ async def generate_text(
     json_mode: bool = False,
     model: Optional[str] = None,
 ) -> dict:
-    """Returns {"text": str, "sources": [{"title","uri"}]}. Runs through the key pool (failover on rate limits)."""
+    """Returns {"text": str, "sources": [{"title","uri"}]}. Runs through the key pool: least-utilised usable key for
+    the preferred model first, then the next model in GEMINI_TEXT_MODELS only if no key can serve it.
+    An explicit `model` pins the call to that model (keys still rotate)."""
+    models = [model] if model else config.text_models()
     try:
-        return await keypool.call(
-            lambda: _generate_text_once(prompt, system, search, json_mode, model), kind="text"
-        )
+        return (await keypool.run_models(
+            lambda m: _generate_text_once(prompt, system, search, json_mode, m), models, kind="text"))[0]
     except keypool.AllKeysExhausted as e:
         raise GeminiError(str(e)) from e
 

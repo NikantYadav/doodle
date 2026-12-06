@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -21,6 +22,7 @@ import dev.frizz.tablet.data.SettingsStore
 import dev.frizz.tablet.service.AssistantService
 import dev.frizz.tablet.service.AssistantState
 import kotlinx.coroutines.delay
+import dev.frizz.tablet.service.Phase
 import java.util.Calendar
 
 class MainActivity : ComponentActivity() {
@@ -40,24 +42,25 @@ class MainActivity : ComponentActivity() {
         val store = SettingsStore.get(this)
 
         setContent {
-            FrizzTheme {
+            val settings by store.flow.collectAsStateWithLifecycle()
+            FrizzTheme(settings.theme) {
                 val ui by AssistantState.state.collectAsStateWithLifecycle()
-                val settings by store.flow.collectAsStateWithLifecycle()
                 var showSettings by remember { mutableStateOf(!store.current.configured) }
-                var night by remember { mutableStateOf(false) }
+                var hour by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) }
+                var awake by remember { mutableStateOf(false) }
 
                 LaunchedEffect(Unit) {
-                    while (true) {
-                        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-                        night = h >= 23 || h < 6
-                        delay(30_000)
-                    }
+                    while (true) { hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY); delay(30_000) }
                 }
-                val isNight = night && settings.nightDim
-                LaunchedEffect(isNight, ui.windowBrightness) {
+                LaunchedEffect(awake) { if (awake) { delay(20_000); awake = false } }
+                val inNight = settings.nightDim && settings.isNightHour(hour)
+                val busy = ui.phase != Phase.IDLE || ui.alarmRinging || ui.reminder != null
+                val minimal = inNight && !awake && !busy && !showSettings
+                LaunchedEffect(minimal, inNight, ui.windowBrightness) {
                     val lp = window.attributes
                     lp.screenBrightness = when {
-                        isNight -> 0.03f
+                        minimal -> 0.01f
+                        inNight -> 0.12f
                         ui.windowBrightness != null -> ui.windowBrightness!!
                         else -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                     }
@@ -76,14 +79,18 @@ class MainActivity : ComponentActivity() {
                 } else {
                     AmbientScreen(
                         state = ui,
-                        night = isNight,
+                        settings = settings,
+                        minimal = minimal,
+                        nightAwake = inNight && awake && !busy,
                         onTap = {
+                            if (inNight) awake = true
                             if (!Perms.mic(this)) permLauncher.launch(requiredRuntimePerms())
                             else if (!store.current.configured) showSettings = true
                             else AssistantService.start(this, AssistantService.ACTION_TAP, fromUi = true)
                         },
                         onOpenSettings = { showSettings = true },
                         onDismissAlarm = { AssistantService.start(this, AssistantService.ACTION_DISMISS_ALARM, fromUi = true) },
+                        onNightWake = { awake = true },
                     )
                 }
             }

@@ -148,6 +148,31 @@ Android TTS.
 - The device has a poor speaker/mic geometry. *Mute mic while Frizz speaks* (default on) avoids Frizz hearing itself,
   at the cost of voice barge-in; turn it off if echo cancellation works well on your unit.
 
+## UI
+
+Smart-display style, designed for a wall/table tablet viewed from across the room (reference: SM-T515, 1920x1200). Landscape and portrait
+have separate layouts (`BoxWithConstraints`); the activity handles `configChanges`, so rotating never restarts the service or a session.
+
+* **Home (idle)**: huge thin clock (fixed-width glyph cells = tabular digits), greeting, date, weather glance (hub tool `get_weather`,
+  refreshed every 30 min by the controller), now-playing card, timer ring/chips, small orb with "Say "Hey Jarvis"".
+* **Conversation**: the orb becomes the hero, an audio-reactive blob driven by mic RMS (listening) and output RMS (speaking), both exposed as
+  `AssistantState.micLevel / outLevel` (separate StateFlows, so level updates never recompose the screen). Live transcript (user + assistant lines),
+  cards below, dimmed mini clock.
+* **Aurora background** tinted by state (idle indigo, listening teal, thinking violet, speaking magenta/amber, error red) and by the album art colour
+  while music plays (own hue histogram, no extra dependency). Drawn at ~15 fps, draw-phase only.
+* **Cards**: now_playing (large art, shadow, glass panel), list, text, timer ring. Reminders and finished timers show a full-screen alert with Dismiss.
+* **Night mode** (Settings > Display, default 22:00-07:00): minimal dim amber clock, window brightness ~1 %, no animation; tap wakes the normal UI for 20 s.
+  It overrides the theme. **Burn-in**: the clock block drifts a few dp every ~4 minutes.
+* **Theme**: Dark (default), Light (warm off-white, pastel aurora, light glass) or System; applied instantly, persisted.
+* Tap the orb = talk, long-press = settings (the small gear in the status row also opens them). Status row: hub dot, mic/wake word, battery when not charging.
+* Settings: grouped sections (Connection, Wake word, Display & Night mode, Audio, Permissions, About); two-pane in landscape, one scroll in portrait.
+* Typeface: Manrope (SIL OFL 1.1), `res/font/manrope.ttf`, licence in `assets/licenses/OFL-Manrope.txt`.
+* Performance: the orb runs a ~30 fps frame loop that rebuilds two preallocated Paths in place and draws cached brushes; the aurora is throttled;
+  night mode runs no animation loops.
+* Debug builds only: `adb shell am broadcast -n dev.frizz.tablet/.debug.DemoReceiver -a dev.frizz.tablet.debug.DEMO --es state speaking`
+  (states: idle, idle_full, listening, thinking, speaking, speaking_card, music, error, alarm, reminder; extras `theme`, `night_start`, `night_end`,
+  `hub`, `shot <name>` = PixelCopy screenshot to `files/shots/`). Screenshots live in `android/screenshots/`.
+
 ## Code map
 
 ```
@@ -171,7 +196,8 @@ app/src/main/java/dev/frizz/tablet/
   service/AssistantController.kt  state machine: wake -> session -> tools -> wake; reminder poller
   service/AssistantState.kt     StateFlow<UiState> consumed by the UI
   service/BootReceiver.kt
-  ui/MainActivity.kt, AmbientScreen.kt, Orb.kt, Cards.kt, SettingsScreen.kt, Permissions.kt, Theme.kt
+  ui/MainActivity.kt, AmbientScreen.kt (home/conversation/night/alert layouts), Orb.kt, Aurora.kt, Clock.kt, Cards.kt, Glyphs.kt,
+     SettingsScreen.kt, Theme.kt (dark/light palettes, Manrope), Permissions.kt
 app/src/test/...                JSON parsing/building, tool routing, fuzzy app match, wake word manifests/detector
 app/src/main/cpp/               microfrontend C sources + JNI (CMake, NDK 27)
 app/src/debug, app/src/androidTest  wake word self-test receiver, instrumented test

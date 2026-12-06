@@ -40,6 +40,7 @@ data class ServerMessage(
 /** Pure JSON builders/parsers for the Gemini Live (BidiGenerateContent) wire protocol. */
 object LiveMessages {
     const val INPUT_MIME = "audio/pcm;rate=16000"
+    const val SERVER_ERROR_PREFIX = "Server error: "
 
     fun buildSetup(setup: JsonObject): String =
         buildJsonObject { put("setup", setup) }.toString()
@@ -81,6 +82,10 @@ object LiveMessages {
             return ServerMessage(error = "Unparseable frame: ${e.message}")
         }
         var msg = ServerMessage(setupComplete = root.containsKey("setupComplete"))
+        (root["error"] as? JsonObject)?.let { e ->
+            val text = listOf("code", "status", "message").mapNotNull { k -> e[k]?.jsonPrimitive?.contentOrNull }
+            msg = msg.copy(error = SERVER_ERROR_PREFIX + text.joinToString(" "))
+        }
 
         (root["serverContent"] as? JsonObject)?.let { sc ->
             val audio = mutableListOf<ByteArray>()

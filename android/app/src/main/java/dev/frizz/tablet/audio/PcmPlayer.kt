@@ -12,6 +12,22 @@ import java.util.concurrent.TimeUnit
 class PcmPlayer {
     companion object {
         const val SAMPLE_RATE = 24_000
+        private const val SLICE_BYTES = SAMPLE_RATE / 50 * 2 // 20 ms
+
+        /** RMS of PCM16 LE samples mapped to 0..1 (speech sits around 0.2-0.6 after the sqrt curve). */
+        fun rms(b: ByteArray, off: Int, len: Int): Float {
+            var sum = 0.0
+            var i = off
+            val end = off + len - 1
+            var n = 0
+            while (i < end) {
+                val s = ((b[i].toInt() and 0xFF) or (b[i + 1].toInt() shl 8)).toShort().toInt()
+                sum += s.toDouble() * s; n++; i += 2
+            }
+            if (n == 0) return 0f
+            val r = kotlin.math.sqrt(sum / n) / 32768.0
+            return kotlin.math.sqrt((r * 5.0).coerceIn(0.0, 1.0)).toFloat()
+        }
     }
 
     private val queue = LinkedBlockingQueue<ByteArray>()
@@ -21,6 +37,9 @@ class PcmPlayer {
     @Volatile private var framesWritten = 0L
     @Volatile private var lastAudioAt = 0L
     @Volatile private var epoch = 0
+
+    /** RMS level (0..1) of the audio about to be played, updated per ~20 ms slice from the writer thread; 0 when idle. */
+    @Volatile var onLevel: ((Float) -> Unit)? = null
 
     /** True while queued or buffered audio is still audible (or finished < 250 ms ago, covering echo tail). */
     val isPlaying: Boolean
@@ -61,11 +80,14 @@ class PcmPlayer {
         val myEpoch = ++epoch
         thread = Thread({
             while (running && myEpoch == epoch) {
-                val chunk = try { queue.poll(100, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { break } ?: continue
+                val chunk = try { queue.poll(100, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { break }
+                if (chunk == null) { if (!isPlaying) onLevel?.invoke(0f); continue }
                 try {
                     var off = 0
                     while (off < chunk.size && running && myEpoch == epoch) {
-                        val n = t.write(chunk, off, chunk.size - off) // blocking
+                        val len = minOf(SLICE_BYTES, chunk.size - off)
+                        onLevel?.invoke(rms(chunk, off, len))
+                        val n = t.write(chunk, off, len) // blocking
                         if (n <= 0) break
                         off += n
                         framesWritten += n / 2
@@ -91,6 +113,7 @@ class PcmPlayer {
             t.pause(); t.flush(); t.play()
         } catch (_: Exception) {}
         framesWritten = 0
+        onLevel?.invoke(0f)
     }
 
     @Synchronized

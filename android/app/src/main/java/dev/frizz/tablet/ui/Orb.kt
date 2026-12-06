@@ -1,88 +1,163 @@
 package dev.frizz.tablet.ui
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.frizz.tablet.service.AssistantState
 import dev.frizz.tablet.service.Phase
+import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
-/** Animated orb reflecting the assistant phase. */
+private const val N = 44
+
+/** Mutable per-orb animation state, allocated once; updated in the frame loop, read in the draw phase. */
+private class OrbSim {
+    var time = 0f
+    var level = 0f
+    var spin = 0f
+    val cosT = FloatArray(N) { cos(2 * PI * it / N).toFloat() }
+    val sinT = FloatArray(N) { sin(2 * PI * it / N).toFloat() }
+    val px = FloatArray(N)
+    val py = FloatArray(N)
+    val path = Path()
+    val back = Path()
+}
+
+/**
+ * Fluid, glowing, audio-reactive blob. Mic RMS drives it while LISTENING, output RMS while SPEAKING, a synthetic
+ * pulse while THINKING. ~30 fps frame loop (only runs when [animate]); per frame it only rebuilds two preallocated
+ * Paths in place and draws pre-built brushes: no allocations.
+ */
 @Composable
-fun Orb(phase: Phase, micLevel: Float, dim: Boolean, size: Dp = 260.dp, modifier: Modifier = Modifier) {
-    val inf = rememberInfiniteTransition(label = "orb")
-    val breathe by inf.animateFloat(
-        0f, 1f, infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Reverse), label = "breathe"
-    )
-    val fast by inf.animateFloat(
-        0f, 1f, infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse), label = "fast"
-    )
-    val spin by inf.animateFloat(
-        0f, 360f, infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "spin"
-    )
-    val level by animateFloatAsState(micLevel, tween(90), label = "level")
+fun Orb(
+    phase: Phase,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    animate: Boolean = true,
+    micLevel: StateFlow<Float> = AssistantState.micLevel,
+    outLevel: StateFlow<Float> = AssistantState.outLevel,
+) {
+    val pal = LocalPalette.current
+    val core by animateColorAsState(pal.orbCore.getValue(phase), tween(700), label = "core")
+    val glow by animateColorAsState(pal.orbGlow.getValue(phase), tween(700), label = "glow")
+    val sim = remember { OrbSim() }
+    var frame by remember { mutableLongStateOf(0L) }
+    val phaseNow by rememberUpdatedState(phase)
 
-    val (core, glow) = when (phase) {
-        Phase.IDLE -> FrizzColors.Violet to FrizzColors.Violet
-        Phase.CONNECTING -> FrizzColors.Amber to FrizzColors.Amber
-        Phase.LISTENING -> FrizzColors.Green to FrizzColors.Cyan
-        Phase.THINKING -> FrizzColors.Amber to FrizzColors.Violet
-        Phase.SPEAKING -> FrizzColors.Cyan to FrizzColors.Violet
-        Phase.ERROR -> FrizzColors.Red to FrizzColors.Red
-    }
-    val scale = when (phase) {
-        Phase.IDLE -> 0.62f + 0.04f * breathe
-        Phase.CONNECTING -> 0.66f + 0.04f * fast
-        Phase.LISTENING -> 0.68f + 0.22f * level + 0.02f * breathe
-        Phase.THINKING -> 0.64f + 0.03f * fast
-        Phase.SPEAKING -> 0.7f + 0.12f * fast
-        Phase.ERROR -> 0.66f
-    }
-    val alpha = if (dim) 0.35f else 1f
-
-    Box(modifier.size(size)) {
-        Canvas(Modifier.size(size)) {
-            val c = Offset(this.size.width / 2, this.size.height / 2)
-            val r = this.size.minDimension / 2
-            // outer glow
-            drawCircle(
-                Brush.radialGradient(listOf(glow.copy(alpha = 0.35f * alpha), Color.Transparent), c, r),
-                radius = r, center = c,
-            )
-            // core
-            val cr = r * scale
-            drawCircle(
-                Brush.radialGradient(
-                    listOf(Color.White.copy(alpha = 0.9f * alpha), core.copy(alpha = 0.85f * alpha), glow.copy(alpha = 0.15f * alpha)),
-                    c, cr,
-                ),
-                radius = cr, center = c,
-            )
-            if (phase == Phase.THINKING || phase == Phase.CONNECTING) {
-                val sw = r * 0.06f
-                val rr = r * 0.88f
-                drawArc(
-                    color = core.copy(alpha = alpha), startAngle = spin, sweepAngle = 100f, useCenter = false,
-                    topLeft = Offset(c.x - rr, c.y - rr), size = Size(rr * 2, rr * 2),
-                    style = Stroke(sw, cap = StrokeCap.Round),
-                )
+    LaunchedEffect(animate) {
+        if (!animate) return@LaunchedEffect
+        var last = 0L
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { n ->
+                if (last == 0L) last = n
+                val dt = n - last
+                if (dt >= 32_000_000L) {
+                    last = n
+                    val d = dt / 1e9f
+                    sim.time += d
+                    val ph = phaseNow
+                    val target = when (ph) {
+                        Phase.LISTENING -> 0.10f + micLevel.value * 0.9f
+                        Phase.SPEAKING -> 0.12f + outLevel.value * 0.9f
+                        Phase.THINKING -> 0.22f + 0.12f * sin(sim.time * 4.2f)
+                        Phase.CONNECTING -> 0.18f + 0.10f * sin(sim.time * 6f)
+                        Phase.ERROR -> 0.08f
+                        Phase.IDLE -> 0.05f + 0.04f * sin(sim.time * 1.1f)
+                    }
+                    val k = if (target > sim.level) 0.45f else 0.14f // fast attack, slow release
+                    sim.level += (target - sim.level) * k
+                    sim.spin = (sim.spin + d * (if (ph == Phase.THINKING || ph == Phase.CONNECTING) 260f else 40f)) % 360f
+                    frame++
+                }
             }
         }
     }
+
+    Box(modifier.size(size)) {
+        Canvas(
+            Modifier.size(size).drawWithCache {
+                val c = Offset(this.size.width / 2, this.size.height / 2)
+                val r = this.size.minDimension / 2
+                val glowA = if (pal.isLight) 0.55f else 0.5f
+                val glowBrush = Brush.radialGradient(
+                    listOf(glow.copy(alpha = glowA), glow.copy(alpha = glowA * 0.35f), Color.Transparent), c, r,
+                )
+                val body = Brush.radialGradient(
+                    0f to Color.White.copy(alpha = if (pal.isLight) 0.95f else 0.85f),
+                    0.35f to core.copy(alpha = 0.95f),
+                    1f to glow.copy(alpha = 0.9f),
+                    center = Offset(c.x - r * 0.12f, c.y - r * 0.16f), radius = r * 0.62f,
+                )
+                val backBrush = Brush.radialGradient(
+                    listOf(glow.copy(alpha = 0.55f), core.copy(alpha = 0.25f)), c, r * 0.7f,
+                )
+                val arcStroke = Stroke(r * 0.035f, cap = StrokeCap.Round)
+                val arcColor = core.copy(alpha = 0.9f)
+                val arcSize = Size(r * 1.7f, r * 1.7f)
+                val arcTl = Offset(c.x - r * 0.85f, c.y - r * 0.85f)
+                onDrawBehind {
+                    frame // subscribe: invalidates draw only
+                    val lv = sim.level
+                    val t = sim.time
+                    val ph = phaseNow
+                    // soft glow, breathes with level
+                    scale(0.78f + 0.32f * lv, c) { drawCircle(glowBrush, r, c) }
+                    // blob geometry
+                    val amp = 0.045f + 0.17f * lv
+                    val baseBack = r * (0.62f + 0.12f * lv)
+                    val baseMain = r * (0.52f + 0.08f * lv)
+                    buildBlob(sim, sim.back, c.x, c.y, baseBack, amp * 1.3f, t * 0.8f + 1.7f, 1.35f)
+                    drawPath(sim.back, backBrush)
+                    buildBlob(sim, sim.path, c.x, c.y, baseMain, amp, t, 1f)
+                    drawPath(sim.path, body)
+                    // specular
+                    drawCircle(Color.White.copy(alpha = if (pal.isLight) 0.55f else 0.28f), baseMain * 0.32f, Offset(c.x - baseMain * 0.3f, c.y - baseMain * 0.38f))
+                    if (ph == Phase.THINKING || ph == Phase.CONNECTING) {
+                        drawArc(arcColor, sim.spin, 110f, false, arcTl, arcSize, style = arcStroke)
+                        drawArc(arcColor.copy(alpha = 0.4f), sim.spin + 180f, 60f, false, arcTl, arcSize, style = arcStroke)
+                    }
+                }
+            },
+        ) {}
+    }
+}
+
+private fun buildBlob(s: OrbSim, p: Path, cx: Float, cy: Float, base: Float, amp: Float, t: Float, speed: Float) {
+    for (i in 0 until N) {
+        val th = 2f * PI.toFloat() * i / N
+        val w = 0.5f * sin(3f * th + t * 1.3f * speed) + 0.32f * sin(5f * th - t * 1.9f * speed + 1.3f) + 0.4f * sin(2f * th + t * 0.7f * speed + 0.6f)
+        val rr = base * (1f + amp * w)
+        s.px[i] = cx + s.cosT[i] * rr
+        s.py[i] = cy + s.sinT[i] * rr
+    }
+    p.reset()
+    p.moveTo((s.px[N - 1] + s.px[0]) / 2, (s.py[N - 1] + s.py[0]) / 2)
+    for (i in 0 until N) {
+        val j = (i + 1) % N
+        p.quadraticTo(s.px[i], s.py[i], (s.px[i] + s.px[j]) / 2, (s.py[i] + s.py[j]) / 2)
+    }
+    p.close()
 }

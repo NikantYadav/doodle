@@ -9,6 +9,7 @@ Do the steps in order. Each part takes 5–15 minutes.
 **1. Gemini key (free)**
 - Open https://aistudio.google.com/apikey and sign in with Google.
 - Click **Create API key** and copy it somewhere safe.
+- Make sure your use of the Gemini API follows Google's Gemini API terms of service and usage policies. That is your responsibility.
 
 **2. Make a device password**
 - Open a terminal and run:
@@ -150,16 +151,62 @@ vercel
 
 ---
 
+## Optional: use several Gemini keys (more headroom, automatic failover)
+
+If you hit the free limits, the hub can rotate between several keys: it spreads the load and, when one key is rate limited,
+switches to another (the tablet shows "Switching Gemini key…").
+
+> **IMPORTANT: Gemini limits are per Google Cloud *project*, not per key.** Two keys in the same project share one
+> quota, so rotating them does nothing. Each extra key must be created in its **own new project**.
+
+1. Open https://aistudio.google.com/apikey.
+2. Click **Create API key**. In the dialog choose **Create key in new project** (not an existing project). Copy the key.
+3. Repeat for as many keys as you want (2 to 4 is plenty).
+4. Put them all in one line, separated by commas, with no spaces, in `hub/.env` (and in Vercel → Settings → Environment Variables):
+   ```
+   GEMINI_API_KEYS=AIzaSy...first,AIzaSy...second,AIzaSy...third
+   ```
+   Your old `GEMINI_API_KEY` keeps working: if you set both, the hub uses all of them (duplicates are ignored).
+5. Optional: tell the hub each key's budget, so it avoids a key before Google blocks it (see the rate limit page in AI Studio for
+   your real numbers):
+   ```
+   GEMINI_KEY_LIMITS=rpm=10,rpd=500,sessions_per_day=200
+   ```
+   `rpm` = requests per minute, `rpd` = requests per day, `sessions_per_day` = voice conversations per day, per key.
+   Daily counters reset at midnight **Pacific time**, like Google's.
+6. Restart the hub / redeploy (`vercel --prod`), then check it:
+   ```
+   curl -H "X-Frizz-Key: <your FRIZZ_DEVICE_KEY>" https://<your-vercel-url>/api/keys
+   ```
+   You will see each key as a short id (never the key itself), how much it has used, and whether it is cooling down.
+
+Use of the Gemini API must comply with Google's Gemini API terms and usage policies; make sure that the way you use several
+keys and projects does so (check the current terms before relying on this).
+
+---
+
+## Good to know: models fall back automatically
+
+Each Gemini model has its own free quota. When one is used up, Frizz moves on to the next model by itself, so you rarely see
+a limit error. Order (best first), for text: `gemini-3.5-flash-lite`, `gemini-3.8-flash`, `gemini-4-hydrogen`,
+`gemini-3.6-flash`, `gemini-3-flash-preview`; for voice: `gemini-4-live`, `gemini-3.8-live`, `gemini-3.1-flash-live-preview`.
+It always tries the first model on all your keys before using the next one. To change the order or the models, edit
+`GEMINI_TEXT_MODELS` and `GEMINI_LIVE_MODELS` in `hub/.env` (and on Vercel), comma separated. Do not add weak models
+(Gemma, 2.x). A model name that doesn't exist is skipped automatically for a day.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| Error about the model / session fails | In AI Studio, check the current Live model name. Put it in `GEMINI_LIVE_MODEL` (in `.env` or on Vercel). |
+| Error about the model / session fails | In AI Studio, check the current Live model names and put them (best first, comma separated) in `GEMINI_LIVE_MODELS` (in `.env` or on Vercel). A wrong name is skipped automatically; `GET /api/keys` shows which models are unavailable. |
 | Tablet can't connect to Gemini | Set `FRIZZ_LOCK_TOKEN=0` and restart or redeploy the hub. |
 | "Hey Jarvis" doesn't wake it | Frizz Settings → raise **Sensitivity**. |
 | It wakes up by itself | Lower **Sensitivity**. |
 | Spotify says no device | Open Spotify on the tablet and play anything once. |
 | "401 Unauthorized" | The device key on the tablet doesn't match the hub's `FRIZZ_DEVICE_KEY`. |
-| Rate limit / quota error | The free Gemini limit was hit. Wait a bit, or add billing in AI Studio. |
+| Rate limit / quota error | The free Gemini limit was hit. Wait a bit, add billing in AI Studio, or add more keys (each in its own project, see "Optional: use several Gemini keys"). |
+| "All Gemini keys are rate limited; next available in N s" | Every key is cooling down or at its limit. Wait N seconds, or add another key. `GET /api/keys` shows why each key is unavailable. |
 
 **Never share your `.env` file or keys.** If one leaks, delete it and make a new one.

@@ -48,7 +48,21 @@ class HubClient(
 
     suspend fun health(): String = exec(req("/api/health").get().build())
 
-    suspend fun getSession(): SessionInfo = HubParsing.parseSession(exec(req("/api/session").get().build()))
+    /** [exclude] = key_id of a Gemini key that just failed; the hub prefers any other key. */
+    suspend fun getSession(exclude: String? = null): SessionInfo {
+        val q = if (exclude.isNullOrBlank()) "" else "?exclude=" + java.net.URLEncoder.encode(exclude, "UTF-8")
+        return HubParsing.parseSession(exec(req("/api/session$q").get().build()))
+    }
+
+    /** Tells the hub that Gemini rejected key [keyId] (quota / rate limit / invalid) so it cools that key down. */
+    suspend fun reportKey(keyId: String, error: String?, code: Int, model: String? = null) {
+        val body = KeyErrors.buildReportBody(keyId, error, code, model).toRequestBody("application/json".toMediaType())
+        val r = Request.Builder()
+            .url(base() + "/api/keys/report")
+            .header("X-Frizz-Key", keyProvider().trim())
+            .post(body).build()
+        exec(r)
+    }
 
     suspend fun callTool(name: String, args: JsonObject): ToolResult {
         val body = HubParsing.buildToolBody(args).toRequestBody("application/json".toMediaType())

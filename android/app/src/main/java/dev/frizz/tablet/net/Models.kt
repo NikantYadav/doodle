@@ -19,6 +19,10 @@ data class SessionInfo(
     val wsUrl: String,
     val setup: JsonObject,
     val toolTargets: Map<String, String>,
+    /** Short id of the Gemini API key the hub used for this token (null on older hubs). */
+    val keyId: String? = null,
+    /** Live model the hub chose for this session (without the "models/" prefix); null on older hubs. */
+    val model: String? = null,
 )
 
 /** Optional card from POST /api/tools/{name} or reminders; rendered on the ambient screen. */
@@ -51,6 +55,10 @@ object HubParsing {
             setup = o["setup"] as? JsonObject
                 ?: throw IllegalArgumentException("session response has no setup"),
             toolTargets = targets,
+            keyId = (o["key_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
+            model = (o["model"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: ((o["setup"] as? JsonObject)?.get("model") as? JsonPrimitive)?.contentOrNull
+                    ?.removePrefix("models/")?.takeIf { it.isNotBlank() },
         )
     }
 

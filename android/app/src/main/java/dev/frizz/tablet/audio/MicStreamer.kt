@@ -8,7 +8,6 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.util.Log
-import kotlin.math.abs
 
 /**
  * Captures 16 kHz mono PCM16 from the mic in ~100 ms chunks (VOICE_COMMUNICATION source, with AEC/NS if present).
@@ -89,14 +88,17 @@ class MicStreamer {
         try { rec.release() } catch (_: Exception) {}
     }
 
+    /** RMS of the chunk mapped to 0..1 (sqrt curve so quiet speech still moves the orb). */
     private fun level(b: ByteArray, len: Int): Float {
-        var peak = 0
+        var sum = 0.0
+        var n = 0
         var i = 0
         while (i + 1 < len) {
-            val s = (b[i].toInt() and 0xFF) or (b[i + 1].toInt() shl 8)
-            peak = maxOf(peak, abs(s.toShort().toInt()))
-            i += 2
+            val s = ((b[i].toInt() and 0xFF) or (b[i + 1].toInt() shl 8)).toShort().toInt()
+            sum += s.toDouble() * s; n++; i += 2
         }
-        return (peak / 12000f).coerceIn(0f, 1f)
+        if (n == 0) return 0f
+        val r = kotlin.math.sqrt(sum / n) / 32768.0
+        return kotlin.math.sqrt((r * 6.0).coerceIn(0.0, 1.0)).toFloat()
     }
 }

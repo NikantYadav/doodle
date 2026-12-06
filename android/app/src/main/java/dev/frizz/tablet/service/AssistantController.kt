@@ -17,7 +17,9 @@ import dev.frizz.tablet.live.LiveSession
 import dev.frizz.tablet.live.ServerMessage
 import dev.frizz.tablet.net.HubClient
 import dev.frizz.tablet.net.HubException
+import dev.frizz.tablet.net.KeyErrors
 import dev.frizz.tablet.net.UiCard
+import dev.frizz.tablet.net.WeatherParsing
 import dev.frizz.tablet.tools.DeviceTools
 import dev.frizz.tablet.tools.TimerManager
 import dev.frizz.tablet.tools.ToolDispatcher
@@ -33,6 +35,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -46,6 +49,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     companion object {
         private const val TAG = "AssistantController"
         private const val MAX_RECONNECTS = 2
+        private const val WEATHER_REFRESH_MS = 30 * 60_000L
     }
 
     private val settings = SettingsStore.get(ctx)
@@ -66,6 +70,8 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     private var pollJob: Job? = null
     private var cardJob: Job? = null
     private var errorJob: Job? = null
+    private var reminderJob: Job? = null
+    private var weatherJob: Job? = null
     private val pendingReminders = ArrayDeque<String>()
     private val seenEvents = LinkedHashSet<String>().also { it.addAll(settings.seenEventIds) }
 
@@ -79,6 +85,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         AssistantState.update { it.copy(serviceRunning = true) }
         startWake()
         if (pollJob == null) pollJob = scope.launch { pollReminders() }
+        if (weatherJob == null) weatherJob = scope.launch { pollWeather() }
     }
 
     fun shutdown() {
@@ -87,7 +94,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         wake.stop(); mic.stop(); player.stop()
         timers.shutdown()
         sounds.release()
-        pollJob?.cancel()
+        pollJob?.cancel(); weatherJob?.cancel(); weatherJob = null; pollJob = null
         AssistantState.update { it.copy(serviceRunning = false, wakeWordActive = false, phase = Phase.IDLE) }
     }
 
@@ -139,7 +146,11 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
 
     private fun timersRinging() = AssistantState.state.value.alarmRinging
 
-    fun dismissAlarm() = timers.dismissAlarm()
+    fun dismissAlarm() {
+        timers.dismissAlarm()
+        reminderJob?.cancel()
+        AssistantState.update { it.copy(reminder = null) }
+    }
     fun requestStop() { stopRequested = true; sessionJob?.cancel() }
 
     private fun beginSession() {
@@ -158,7 +169,8 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                 runSession()
             } finally {
                 mic.stop(); player.stop()
-                AssistantState.update { it.copy(phase = Phase.IDLE, micLevel = 0f) }
+                AssistantState.update { it.copy(phase = Phase.IDLE) }
+                AssistantState.micLevel.value = 0f; AssistantState.outLevel.value = 0f
                 sessionRunning = false
                 sounds.chime(false)
                 startWake()
@@ -176,13 +188,20 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         data object Tick : Ev
     }
 
-    private enum class End { DONE, RECONNECT }
+    private sealed interface End {
+        data object DONE : End
+        data object RECONNECT : End
+
+        /** Gemini refused this session because of the API key (quota / rate limit / invalid): report it, use another key. */
+        data class SWITCH_KEY(val keyId: String?, val error: String, val code: Int, val model: String? = null) : End
+    }
 
     private suspend fun runSession() {
-        var attempts = 0
+        var attempts = 0          // shared by plain reconnects AND key switches: never more than MAX_RECONNECTS retries
+        var excludeKey: String? = null
         while (true) {
             val r = try {
-                runOnce(attempts)
+                runOnce(attempts, excludeKey)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -191,20 +210,46 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                 End.DONE
             }
             if (r == End.DONE) return
-            if (++attempts > MAX_RECONNECTS) { fail("I lost the connection to Gemini.", speak = true); return }
-            setStatus("Reconnecting…")
+            var switching = false
+            if (r is End.SWITCH_KEY) {
+                reportKey(r)
+                switching = r.keyId != null
+                // A model-not-found error blames the model, not the key: keep the key, the hub picks the next model.
+                excludeKey = if (KeyErrors.isModelError(r.error) && !KeyErrors.isKeyError(r.code, r.error)) null else r.keyId
+            }
+            if (++attempts > MAX_RECONNECTS) {
+                if (r is End.SWITCH_KEY) fail("Gemini is rate limited right now.", speak = true)
+                else fail("I lost the connection to Gemini.", speak = true)
+                return
+            }
+            setStatus(if (switching) "Switching Gemini key…" else "Reconnecting…")
             delay(800L * attempts)
         }
     }
 
-    private suspend fun runOnce(attempt: Int): End {
+    /** Best effort and bounded: the retry must never wait on (or fail because of) the report. */
+    private suspend fun reportKey(r: End.SWITCH_KEY) {
+        val id = r.keyId ?: return  // older hub without key ids: nothing to report
+        Log.i(TAG, "reporting key $id: ${KeyErrors.sanitize(r.error).take(120)}")
+        try {
+            withTimeoutOrNull(4000) { hub.reportKey(id, r.error, r.code, r.model) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "key report failed: ${e.message}")
+        }
+    }
+
+    private suspend fun runOnce(attempt: Int, excludeKey: String?): End {
         val s = settings.current
         val ch = Channel<Ev>(Channel.UNLIMITED)
         val live = LiveSession(hub.http)
         AssistantState.update { it.copy(phase = Phase.CONNECTING) }
 
-        val info = try { hub.getSession() } catch (e: HubException) {
+        val info = try { hub.getSession(excludeKey) } catch (e: HubException) {
             if (e.code == 401) fail("Hub rejected the device key.", speak = true)
+            else if (e.code == 503 && e.message.orEmpty().contains("rate limited", ignoreCase = true))
+                fail("All Gemini keys are rate limited right now.", speak = true)
             else if (attempt < MAX_RECONNECTS && e.code == 0) return End.RECONNECT
             else fail("I can't reach the hub.", speak = true)
             return End.DONE
@@ -218,18 +263,20 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
             })
         } catch (e: LiveException) {
             Log.w(TAG, "live connect failed: ${e.message}")
+            if (KeyErrors.isReportable(e.code, e.message)) return End.SWITCH_KEY(info.keyId, e.message.orEmpty(), e.code, info.model)
             if (attempt < MAX_RECONNECTS) return End.RECONNECT
             fail("Couldn't connect to Gemini: ${e.message}", speak = true)
             return End.DONE
         }
 
+        player.onLevel = { lvl -> AssistantState.outLevel.value = lvl }
         player.start()
         val muteWhileSpeaking = s.muteWhileSpeaking
         val ok = mic.start(
             onChunk = { buf, len ->
                 if (!(muteWhileSpeaking && player.isPlaying)) live.sendAudio(buf, len)
             },
-            onLevel = { lvl -> AssistantState.update { it.copy(micLevel = lvl) } },
+            onLevel = { lvl -> AssistantState.micLevel.value = lvl },
         )
         if (!ok) { live.close(); fail("Microphone unavailable.", speak = true); return End.DONE }
 
@@ -259,6 +306,9 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                     when (ev) {
                         is Ev.Msg -> {
                             val m = ev.m
+                            m.error?.let { err ->
+                                if (KeyErrors.isReportable(0, err)) return@coroutineScope End.SWITCH_KEY(info.keyId, err, 0, info.model)
+                            }
                             if (m.interrupted) {
                                 player.flush()
                                 lastActivity = now
@@ -307,6 +357,9 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                         is Ev.Closed -> {
                             Log.i(TAG, "closed ${ev.code} ${ev.reason}")
                             if (endRequestedAt != 0L) return@coroutineScope End.DONE
+                            val closeText = listOfNotNull(ev.reason, ev.err?.message).joinToString(" ")
+                            if (KeyErrors.isReportable(ev.code, closeText))
+                                return@coroutineScope End.SWITCH_KEY(info.keyId, closeText, ev.code, info.model)
                             return@coroutineScope if (ev.err != null || ev.code !in 1000..1001) End.RECONNECT else End.DONE
                         }
                         Ev.Tick -> {
@@ -403,8 +456,31 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         }
     }
 
+    /** Weather glance for the home screen: hub tool get_weather, refreshed every 30 min (retry after 2 min on failure). */
+    private suspend fun pollWeather() {
+        delay(2500)
+        while (scope.isActive) {
+            var next = WEATHER_REFRESH_MS
+            try {
+                if (settings.current.configured && !sessionActive) {
+                    val r = hub.callTool("get_weather", JsonObject(emptyMap()))
+                    val w = WeatherParsing.parse(r.result, System.currentTimeMillis())
+                    if (w != null) AssistantState.update { it.copy(weather = w) } else next = 2 * 60_000L
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.d(TAG, "weather failed: ${e.message}"); next = 2 * 60_000L
+            }
+            delay(next)
+        }
+    }
+
     private fun onReminder(text: String) {
         showCard(UiCard("text", "Reminder", text))
+        AssistantState.update { it.copy(reminder = text) }
+        reminderJob?.cancel()
+        reminderJob = scope.launch { delay(90_000); AssistantState.update { it.copy(reminder = null) } }
         if (sessionActive) { pendingReminders.addLast(text); return }
         announce(text)
     }

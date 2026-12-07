@@ -19,7 +19,8 @@ safefetch.py        SSRF-safe https fetcher (every redirect hop re-resolved, siz
 registry.py         BasePlugin + auto-discovery of plugins/*
 keypool.py          Gemini key pool: usage ledger, selection, cooldowns, failover (GEMINI_API_KEYS)
 session.py          system prompt + Live `setup` builder (JSON Schema -> Gemini schema)
-gemini.py           ephemeral token minting, text/JSON generation, Google Search grounding
+gemini.py           ephemeral token minting, text/JSON generation, opt-in Google Search grounding
+tavily.py           Tavily web search client (cache, monthly credit counter, spoken errors)
 device_tools.py     declarations of tablet-side tools (target "device")
 store.py            KV: Upstash Redis REST, else .data/store.json (or /tmp on Vercel)
 plugins/            spotify  memory  reminders  search  weather  info  youtube  articles  panels  apps  lifeos  _template
@@ -90,7 +91,7 @@ and then queues / plays / saves a playlist. Library calls use `/me/library`, pla
   automatically. `ws_url` uses whichever version succeeded, so the tablet should always use the returned `ws_url`.
 * `gemini-4-live` runs function calls NON_BLOCKING by default; the hub marks every declaration `behavior: BLOCKING` so the model waits
   for the tablet's tool response (`FRIZZ_TOOL_BEHAVIOR` to change/omit).
-* `web_search` is a hub tool (separate grounded `generate_content` call), so Live never needs native Search + functions together.
+* `web_search` is a hub tool (one Tavily search, no extra Gemini call). Never put `googleSearch` in the Live setup: Google Search has no free quota and Live then closes with 1011.
 
 ## Multiple Gemini keys (rotation + failover)
 
@@ -183,11 +184,11 @@ Device tools (executed on the tablet) are declared in `device_tools.py`.
 | spotify | play, pause, resume, next, previous, set_spotify_volume, whats_playing, like_current_song, unlike_current_song, list_my_playlists, play_my_playlist, add_current_to_playlist, recommend |
 | memory | remember, forget, recall (facts also injected into the system prompt) |
 | reminders | add_reminder, list_reminders, delete_reminder (served at `/api/events`) |
-| search | web_search (needs `GEMINI_API_KEY` or `GEMINI_API_KEYS`) |
+| search | web_search (needs `TAVILY_API_KEY`; Google grounding only with `FRIZZ_GOOGLE_SEARCH=1` on a paid key) |
 | weather | get_weather (Open-Meteo, no key) |
 | info | get_time |
 | youtube | youtube_play (YouTube Data API v3, needs `YOUTUBE_API_KEY`; embeddable videos only) |
-| articles | find_articles, open_article (needs `SUBSTACK_FEEDS` and/or a Gemini key for search grounding) |
+| articles | find_articles, open_article (needs `SUBSTACK_FEEDS` and/or `TAVILY_API_KEY`) |
 | panels | show_panel, manage_panels; `GET /api/panels`, `POST /api/panels/{id}/check` |
 | apps | build_app, edit_app, manage_apps; `GET/POST /api/apps`, `GET/PUT /api/apps/{id}[/state]`, `POST /api/apps/{id}/error` |
 | lifeos | lifeos_read (READ ONLY; needs `LIFEOS_URL`, `LIFEOS_EMAIL`, `LIFEOS_PASSWORD`) |
@@ -212,11 +213,23 @@ and sexual-health entries are filtered out of every summary. The tool is blocked
 ### Articles
 
 `find_articles(topic?, publication?, open_best?)` and `open_article(ref)`. Candidates come only from the feeds in
-`SUBSTACK_FEEDS` and from real Google Search grounding sources; every candidate is fetched and checked before being offered,
+`SUBSTACK_FEEDS` and from Tavily search results (Substack first via `include_domains`, the open web in a second search only if needed); every candidate is fetched and checked before being offered,
 freely readable posts are preferred, and a small reading history avoids repeats. At most one text-model call per request.
 All fetching goes through `safefetch.py` (https only, every hop resolved and checked against private/loopback/link-local
 ranges, size and time caps). Article text is untrusted and the tool result says so. Paywalls are never bypassed: a truncated
 article is reported as truncated together with its URL.
+
+### Web search (Tavily)
+
+`web_search` does ONE basic Tavily search (`Authorization: Bearer`, `search_depth=basic`, `include_answer=basic`, at most 5 results). Questions
+about recent events (news, today, scores, results ...) use `topic=news` with `time_range` day or week. The tool returns Tavily's short answer plus
+3 to 5 trimmed snippets (title, site, date, text) marked as untrusted web content, about 3 KB in total, straight to the Live model. Results are
+cached 10 minutes; a monthly credit counter in the store refuses further searches above `TAVILY_MONTHLY_CAP` (default 950 of the free 1,000) and
+errors are spoken plainly (missing key, key rejected, allowance used up, rate limit, timeout). Without `TAVILY_API_KEY` the tool is not offered,
+the system prompt does not mention it, and `GET /api/health` shows `search.missing` and the plugin's `missing_env`.
+
+Google Search grounding is opt-in (`FRIZZ_GOOGLE_SEARCH=1`, paid Gemini keys only). Grounded calls run outside the key pool (one key, one model,
+no failover, nothing written to the ledger), so a grounding 429 can no longer put keys and models on cooldown for ordinary text calls.
 
 ### YouTube quota
 
@@ -231,7 +244,7 @@ validator rejects the output, all within `FRIZZ_APP_BUDGET_S` (default 50 s, cla
 recovery stops two builds at once. The document must be one self-contained HTML file with no network, no external
 resources, and only the `window.frizz` bridge (`save/load/say/close/theme`). A failed edit keeps the working version; the
 tablet reports JavaScript errors to `POST /api/apps/{id}/error` and gets at most one auto-repair per version.
-Limits: HTML 300 KB, saved state 64 KB. Generation streams with `thinking_level=low` (`FRIZZ_APP_THINKING`) and gives up on a
+Limits: HTML 300 KB, saved state 64 KB. App generation moves to the next model after ONE failed key (a 503 "high demand" hits every key alike). It streams with `thinking_level=low` (`FRIZZ_APP_THINKING`) and gives up on a
 model that is silent for 15 s, because smoke tests showed `gemini-3.8-flash` answering 503 "high demand" and a second request
 hanging for the rest of the budget.
 

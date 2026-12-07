@@ -14,10 +14,12 @@ import time
 from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
 
+import config
 import fuzzy
 import gemini
 import keypool
 import safefetch
+import tavily
 from registry import BasePlugin
 
 from . import reader
@@ -72,6 +74,7 @@ def _words(s: str) -> set:
     return {w for w in fuzzy.norm(s).split() if len(w) > 2}
 
 
+_SOCIAL = re.compile(r"^https://(?:www\.)?(?:twitter|x|facebook|instagram|tiktok|reddit|youtube|pinterest|linkedin)\.[a-z]+/", re.I)
 _FILLER = re.compile(r"^(hidden )?open thread\b|^links for\b|\bclassifieds?\b|^mantic monday", re.I)
 
 
@@ -141,14 +144,30 @@ class Plugin(BasePlugin):
         facts = await ctx.store.get("memory:facts", []) or []
         return " ".join(f["text"] for f in facts if re.search(r"\b(interest|interested|likes?|loves?|enjoys?|into|reads?|follows?)\b", f.get("text", ""), re.I))[:400]
 
-    async def _search_urls(self, query: str) -> list[str]:
-        """ONE grounded text-model call. Only the grounding sources are used as URLs (the answer text is ignored)."""
+    @staticmethod
+    def search_available() -> bool:
+        return tavily.configured() or (config.env("FRIZZ_GOOGLE_SEARCH", "0") in ("1", "true", "yes", "on") and bool(keypool.configured_keys()))
+
+    async def _search_urls(self, ctx, query: str, recommend: bool) -> list[str]:
+        """Discovery only; every URL is fetched and verified afterwards. Tavily: Substack first (include_domains), the open web in a
+        second search only when that found too little. Google grounding is the opt-in fallback. No Gemini call on the Tavily path."""
+        uris: list[str] = []
+
+        def add(items):
+            for u in items:
+                if u.startswith("https://") and u not in uris and not _SOCIAL.search(u):
+                    uris.append(u)
+
+        if tavily.configured():
+            extra = {"time_range": "month"} if recommend else {}
+            first = await tavily.search(ctx.store, query, max_results=8, answer=False, include_domains=["substack.com"], **extra)
+            add(r["url"] for r in first["results"])
+            if len(uris) < 3:
+                second = await tavily.search(ctx.store, query, max_results=8, answer=False, **extra)
+                add(r["url"] for r in second["results"])
+            return uris[:6]
         out = await gemini.generate_text(query, system=SEARCH_SYSTEM, search=True)
-        uris = []
-        for s in out.get("sources") or []:
-            u = s.get("uri") or ""
-            if u.startswith("https://") and u not in uris:
-                uris.append(u)
+        add(s.get("uri") or "" for s in out.get("sources") or [])
         return uris[:6]
 
     async def _verify(self, url: str) -> Optional[dict]:
@@ -208,22 +227,23 @@ class Plugin(BasePlugin):
         need_search = not publication and (len([c for c in fav_hits if c["free"]]) < 3 if topic else not favs)
         searched = False
         search_failed = False
-        if need_search and keypool.configured_keys():
+        if need_search and self.search_available():
             q = topic
+            tv = tavily.configured()
             if not q:
                 hist = await self._history(ctx)
-                q = ("something similar in spirit to: " + "; ".join(h["title"] for h in hist[:4]) if hist else
-                     (await self._interests(ctx)) or "a thought-provoking essay published in the last month")
-                q = "Recommend " + q
+                seed = ("; ".join(h["title"] for h in hist[:4]) if hist else "") or (await self._interests(ctx)) or ""
+                q = (f"in-depth essay similar in spirit to: {seed}" if tv else "Recommend something similar in spirit to: " + seed) if seed else \
+                    ("thought-provoking long-form essay worth reading" if tv else "Recommend a thought-provoking essay published in the last month")
             else:
-                q = f"Best recent articles about: {topic}"
+                q = f"{topic} in-depth article essay" if tv else f"Best recent articles about: {topic}"
             try:
-                urls = await self._search_urls(q)
-            except gemini.GeminiError as e:
+                urls = await self._search_urls(ctx, q, not topic)
+            except (gemini.GeminiError, tavily.SearchError) as e:
                 urls = []
                 search_failed = True
                 if not cands:
-                    return {"error": f"search is unavailable right now: {e}"}
+                    return {"error": f"search is unavailable right now: {getattr(e, 'spoken', e)}"}
             searched = True
             verified = await asyncio.gather(*(self._verify(u) for u in urls))
             for order, v in enumerate(verified):

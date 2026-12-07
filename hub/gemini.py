@@ -221,17 +221,39 @@ async def generate_text(
     max_tokens: Optional[int] = None,
     thinking: Optional[str] = None,
     first_token_s: Optional[float] = None,
+    fast_fallback: bool = False,
 ) -> dict:
     """Returns {"text": str, "sources": [{"title","uri"}]}. Runs through the key pool: least-utilised usable key for
     the preferred model first, then the next model in GEMINI_TEXT_MODELS only if no key can serve it.
     An explicit `model` pins the call to that model (keys still rotate)."""
+    if search:
+        return await _grounded(prompt, system, model or config.text_model(), max_tokens)
     models = [model] if model else (models or config.text_models())
     extra = {k: v for k, v in (("max_tokens", max_tokens), ("thinking", thinking), ("first_token_s", first_token_s)) if v}
     try:
         return (await keypool.run_models(
-            lambda m: _generate_text_once(prompt, system, search, json_mode, m, **extra), models, kind="text"))[0]
+            lambda m: _generate_text_once(prompt, system, search, json_mode, m, **extra), models, kind="text",
+            max_keys=1 if fast_fallback else None))[0]
     except keypool.AllKeysExhausted as e:
         raise GeminiError(str(e)) from e
+
+
+async def _grounded(prompt, system, model: str, max_tokens: Optional[int]) -> dict:
+    """Google Search grounding: opt-in (FRIZZ_GOOGLE_SEARCH=1, paid keys only). It has no free quota (429), so it runs OUTSIDE the key
+    pool: one key, one model, no failover, and nothing is written to the ledger. Smoke test found one failed grounded search walking
+    every key and model and putting them all on cooldown for ordinary text calls."""
+    import random
+
+    if config.env("FRIZZ_GOOGLE_SEARCH", "0") not in ("1", "true", "yes", "on"):
+        raise GeminiError("Google Search grounding is off (set FRIZZ_GOOGLE_SEARCH=1 on a paid key to enable it)")
+    keys = keypool.configured_keys()
+    if not keys:
+        raise GeminiError("GEMINI_API_KEY is not set on the hub")
+    tok = keypool._CURRENT_KEY.set(random.choice(keys))
+    try:
+        return await _generate_text_once(prompt, system, True, False, model, **({"max_tokens": max_tokens} if max_tokens else {}))
+    finally:
+        keypool._CURRENT_KEY.reset(tok)
 
 
 async def _generate_text_once(prompt, system, search, json_mode, model, max_tokens: Optional[int] = None,

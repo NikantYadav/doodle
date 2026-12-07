@@ -59,6 +59,7 @@ def net():
 @pytest.fixture
 def model(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("FRIZZ_GOOGLE_SEARCH", "1")   # the opt-in grounding path
     calls = []
 
     async def fake(prompt, system=None, search=False, json_mode=False, model=None):
@@ -250,3 +251,64 @@ def test_substack_paid_preview_ending_in_read_more_is_not_free(client, model, mo
     util.set_transport(httpx.MockTransport(Web({("alpha.substack.com", "/feed"): feed(items)})))
     arts = {a["title"]: a for a in call(client, "find_articles")["result"]["articles"]}
     assert arts["Paid piece"]["free_to_read"] is False and arts["Free piece"]["free_to_read"] is True
+
+
+# ----------------------------------------------------------------------------- Tavily discovery
+def tv(urls):
+    return {"answer": "", "results": [{"title": "t", "url": u, "content": "c", "score": 0.5} for u in urls], "images": []}
+
+
+class TavilyWeb(Web):
+    """Web + a fake api.tavily.com. Substack-restricted searches return `sub`, open-web ones return `open_`."""
+    def __init__(self, routes, sub, open_):
+        super().__init__(routes)
+        self.sub, self.open_, self.bodies = sub, open_, []
+
+    def __call__(self, req):
+        if req.url.host == "api.tavily.com":
+            body = json.loads(req.content)
+            self.bodies.append(body)
+            return httpx.Response(200, json=tv(self.sub if body.get("include_domains") else self.open_))
+        return super().__call__(req)
+
+
+def test_tavily_discovery_substack_first_then_open_web_only_if_needed(client, monkeypatch):
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-x")
+
+    async def nope(*a, **k):
+        raise AssertionError("no Gemini call on the Tavily path")
+
+    monkeypatch.setattr(gemini, "generate_text", nope)
+    routes = {("alpha.substack.com", "/p/one"): page("Sleep and memory essay"), ("blog.example.org", "/good"): page("Why we sleep"),
+              ("paywall.substack.com", "/p/locked"): page("Locked", extra="<div class='paywall'>Subscribe to keep reading</div>")}
+    web = TavilyWeb(routes, ["https://alpha.substack.com/p/one", "https://paywall.substack.com/p/locked", "https://twitter.com/x/1"],
+                    ["https://blog.example.org/good", "http://insecure.example/x"])
+    util.set_transport(httpx.MockTransport(web))
+    j = call(client, "find_articles", topic="sleep")
+    assert [b.get("include_domains") for b in web.bodies] == [["substack.com"], None]       # 2 searches: only 2 results from substack
+    urls = [a["url"] for a in j["result"]["articles"]]
+    assert "https://blog.example.org/good" in urls and "https://alpha.substack.com/p/one" in urls
+    assert not any("twitter" in u or u.startswith("http://") for u in urls)
+    assert all(b["search_depth"] == "basic" for b in web.bodies)
+
+
+def test_tavily_enough_substack_results_means_one_search(client, monkeypatch):
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-x")
+    routes = {("alpha.substack.com", f"/p/{i}"): page(f"Sleep piece {i}") for i in range(3)}
+    web = TavilyWeb(routes, [f"https://alpha.substack.com/p/{i}" for i in range(3)], [])
+    util.set_transport(httpx.MockTransport(web))
+    j = call(client, "find_articles", topic="sleep")
+    assert len(web.bodies) == 1 and len(j["result"]["articles"]) == 3
+
+
+def test_tavily_quota_error_is_spoken_when_nothing_else(client, monkeypatch):
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-x")
+    util.set_transport(httpx.MockTransport(lambda req: httpx.Response(432, json={"detail": {"error": "limit"}})))
+    j = call(client, "find_articles", topic="sleep")
+    assert "allowance" in j["error"]
+
+
+def test_no_search_provider_works_from_feeds_alone(client, monkeypatch):
+    monkeypatch.setenv("SUBSTACK_FEEDS", "alpha")
+    util.set_transport(httpx.MockTransport(Web({("alpha.substack.com", "/feed"): feed([("Fine essay", "https://alpha.substack.com/p/f", "x", BODY)])})))
+    assert call(client, "find_articles")["result"]["articles"][0]["title"] == "Fine essay"

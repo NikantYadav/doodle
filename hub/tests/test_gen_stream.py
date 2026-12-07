@@ -62,3 +62,23 @@ def test_thinking_level_is_dropped_for_models_that_reject_it(monkeypatch):
     monkeypatch.setattr(gemini, "_sdk_client", lambda: C())
     out = asyncio.run(gemini._generate_text_once("p", None, False, False, "m", max_tokens=100, thinking="low"))
     assert out["text"] == "ok" and calls == [True, False]
+
+
+def test_app_generation_skips_to_the_next_model_after_one_overloaded_answer(monkeypatch):
+    """Real run: gemini-3.8-flash answered 503 'high demand' on every key; trying each key cost ~20 s of the 50 s budget."""
+    import keypool
+    monkeypatch.setenv("GEMINI_API_KEYS", "AIzaTestKeyAAAAAAAAAAAAAAAAAAAA1,AIzaTestKeyBBBBBBBBBBBBBBBBBBBB2")
+    calls = []
+
+    async def once(prompt, system, search, json_mode, model, **kw):
+        calls.append(model)
+        if model == "big":
+            raise gemini.GeminiError("503 UNAVAILABLE high demand", code=503, status="UNAVAILABLE")
+        return {"text": "ok", "sources": []}
+
+    monkeypatch.setattr(gemini, "_generate_text_once", once)
+    out = asyncio.run(gemini.generate_text("p", models=["big", "small"], fast_fallback=True))
+    assert out["text"] == "ok" and calls == ["big", "small"]
+    calls.clear()
+    out = asyncio.run(gemini.generate_text("p", models=["big", "small"]))           # normal text calls still try every key first
+    assert calls.count("big") >= 1

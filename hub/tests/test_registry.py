@@ -37,6 +37,7 @@ def test_plugins_enable_with_env(monkeypatch):
     monkeypatch.setenv("SPOTIFY_CLIENT_ID", "a")
     monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "b")
     monkeypatch.setenv("GEMINI_API_KEY", "c")
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test")
     r = fresh()
     tt = r.tool_targets()
     for n in ["play", "pause", "resume", "next", "previous", "set_spotify_volume", "whats_playing", "like_current_song",

@@ -501,4 +501,6 @@ def test_search_plugin_enabled_by_pool(client, monkeypatch):
     assert "web_search" not in client.get("/api/health", headers=HEADERS).json()["plugins"] and \
         "search" not in client.get("/api/health", headers=HEADERS).json()["plugins"]
     monkeypatch.setenv("GEMINI_API_KEYS", RAW["B"])
+    assert "search" not in client.get("/api/health", headers=HEADERS).json()["plugins"]   # Gemini keys alone no longer enable it
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-x")
     assert "search" in client.get("/api/health", headers=HEADERS).json()["plugins"]

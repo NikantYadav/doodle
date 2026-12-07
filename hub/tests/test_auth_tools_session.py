@@ -108,20 +108,6 @@ def test_weather_geocode_and_no_default(client, mock):
     assert j["result"]["location"] == "Paris"
 
 
-def test_web_search_tool(client, monkeypatch):
-    monkeypatch.setenv("GEMINI_API_KEY", "k")
-    seen = {}
-
-    async def fake(prompt, system=None, search=False, json_mode=False, model=None):
-        seen.update(prompt=prompt, search=search)
-        return {"text": "India won by 5 wickets.", "sources": [{"title": "ESPN", "uri": "u"}]}
-
-    monkeypatch.setattr(gemini, "generate_text", fake)
-    j = client.post("/api/tools/web_search", headers=HEADERS, json={"args": {"query": "india score"}}).json()
-    assert seen["search"] is True
-    assert j["result"]["answer"].startswith("India won") and j["result"]["sources"] == ["ESPN"]
-
-
 def test_session_endpoint(client, monkeypatch):
     async def fake_mint(model, lock=True):
         assert model == "gemini-4-live"

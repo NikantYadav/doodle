@@ -157,6 +157,17 @@ Each feature switches itself on when its setting exists and stays off (cleanly, 
 settings in `hub/.env` for your PC, and in **Vercel -> your project -> Settings -> Environment Variables** for the
 online hub (then redeploy once).
 
+### Web search ("what's the score?", "look this up")
+
+Frizz searches the web with **Tavily**, which has a free plan (1,000 searches a month, no credit card).
+
+1. Go to https://app.tavily.com and sign up (Google or email).
+2. On the dashboard, copy your API key. It starts with `tvly-`.
+3. Add `TAVILY_API_KEY=tvly-your-key` to `hub/.env` (and to Vercel's Environment Variables, then redeploy).
+
+That is all. Frizz counts its own searches and stops at 950 per month so you never hit the limit by surprise. Without the key Frizz
+just does not offer web search (it will not pretend to). Google's own search feature is **not** used: it has no free quota.
+
 ### YouTube videos ("play a video about ...")
 
 1. Open https://console.cloud.google.com/ and create a project (or pick one). It is free.
@@ -174,7 +185,7 @@ Add `SUBSTACK_FEEDS` with the newsletters you like, separated by commas. Each en
 (`astralcodexten`), a custom domain (`www.noahpinion.blog`) or the full feed address (`https://example.substack.com/feed`).
 You can then say "find me an article about sleep" or "open the best post from Noahpinion". Frizz only offers pages it has
 really fetched, prefers ones that are free to read, and never bypasses a paywall: if a post is cut off it tells you and
-gives the link. Without `SUBSTACK_FEEDS` it can still find articles through Google Search (needs your Gemini key).
+gives the link. Without `SUBSTACK_FEEDS` it finds articles with Tavily web search (see the next section).
 
 ### LifeOS (read only)
 
@@ -255,6 +266,7 @@ It always tries the first model on all your keys before using the next one. To c
 | Spotify says no device | Open Spotify on the tablet and play anything once. |
 | "401 Unauthorized" | The device key on the tablet doesn't match the hub's `FRIZZ_DEVICE_KEY`. |
 | Rate limit / quota error | The free Gemini limit was hit. Wait a bit, add billing in AI Studio, or add more keys (each in its own project, see "Optional: use several Gemini keys"). |
+| Frizz says it can't search the web | `TAVILY_API_KEY` is missing or rejected, or this month's 950 searches are used up (`GET /api/health` shows `search`). |
 | YouTube says "not set up" or nothing plays | `YOUTUBE_API_KEY` is missing, the API is not enabled for that project, or today's quota is used up (it resets at midnight Pacific time). |
 | LifeOS says it is locked or unavailable | The hub backs off for a few hours after a failed or locked login. Check `LIFEOS_*`, then redeploy to retry sooner. |
 | "All Gemini keys are rate limited; next available in N s" | Every key is cooling down or at its limit. Wait N seconds, or add another key. `GET /api/keys` shows why each key is unavailable. |

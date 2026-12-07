@@ -9,6 +9,7 @@ import time
 import config
 import gemini
 import keypool
+import tavily
 import session as session_mod
 import store as store_mod
 from auth import require_key
@@ -80,8 +81,15 @@ async def health():
     except Exception as e:  # noqa: BLE001  - health must not fail because the ledger is unreachable
         keys_summary = {"total": len(keypool.configured_keys()), "error": keypool.scrub(f"{type(e).__name__}: {e}")[:200]}
         active = {"text": None, "live": None}
+    search = {"provider": "tavily" if tavily.configured() else None, "missing": [] if tavily.configured() else ["TAVILY_API_KEY"]}
+    if tavily.configured():
+        try:
+            search["month"] = await tavily.usage(st)
+        except Exception:  # noqa: BLE001
+            pass
     return {
         "ok": True,
+        "search": search,
         "plugins": [p.name for p in reg.enabled_plugins()],
         "plugin_status": {
             s.name: {"enabled": s.enabled, "missing_env": s.missing_env, "error": s.error, "tools": s.tools}

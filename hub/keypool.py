@@ -583,7 +583,7 @@ async def record_error(id_: str, info: ErrorInfo, message: str, now: Optional[da
 
 # ----------------------------------------------------------------------------- calling Gemini
 async def _attempt(fn: Callable[[], Awaitable[Any]], *, kind: str, exclude: Optional[str], model: Optional[str],
-                   strict: bool) -> tuple[Any, str]:
+                   strict: bool, max_keys: Optional[int] = None) -> tuple[Any, str]:
     """Run `fn` on the best key for `model`, failing over to the next key (at most once per configured key).
 
     Latency: the ledger is read once (1 round trip), the counter reservation is written WHILE `fn` runs, and the
@@ -591,7 +591,7 @@ async def _attempt(fn: Callable[[], Awaitable[Any]], *, kind: str, exclude: Opti
     tried: set[str] = set()
     last: Optional[BaseException] = None
     timing = _TIMING.get()
-    for _ in range(len(configured_keys())):
+    for _ in range(min(max_keys or 99, len(configured_keys()))):
         t_pick = time.perf_counter()
         best, ops = await _choose(kind, exclude, tried, _now(), model)  # AllKeysExhausted says when the next key is usable
         if timing is not None:
@@ -657,7 +657,7 @@ async def run(fn: Callable[[], Awaitable[Any]], *, kind: str = "text", exclude: 
 
 
 async def run_models(fn: Callable[[str], Awaitable[Any]], models: list[str], *, kind: str = "text",
-                     exclude: Optional[str] = None) -> tuple[Any, Optional[str], str]:
+                     exclude: Optional[str] = None, max_keys: Optional[int] = None) -> tuple[Any, Optional[str], str]:
     """Quality first, then keys, then models. Tries `models` in order; for each, every usable key (least utilised
     first). Only when no key can serve a model does the next model get a turn. `fn(model)` talks to Gemini.
     Returns (result, key_id, model). A model that is not found is skipped for 24 h for all keys."""
@@ -667,7 +667,7 @@ async def run_models(fn: Callable[[str], Awaitable[Any]], models: list[str], *, 
     errs: list[AllKeysExhausted] = []
     for m in models:
         try:
-            result, kid = await _attempt(lambda: fn(m), kind=kind, exclude=exclude, model=m, strict=True)
+            result, kid = await _attempt(lambda: fn(m), kind=kind, exclude=exclude, model=m, strict=True, max_keys=max_keys)
         except AllKeysExhausted as e:  # includes ModelUnavailable
             errs.append(e)
             continue

@@ -10,7 +10,7 @@ BUDGET_BYTES = 13_000  # about 12,850 with every plugin on
 
 
 def _setup(monkeypatch, guest=False):
-    for k, v in dict(SPOTIFY_CLIENT_ID="a", SPOTIFY_CLIENT_SECRET="b", GEMINI_API_KEY="c", YOUTUBE_API_KEY="y",
+    for k, v in dict(SPOTIFY_CLIENT_ID="a", SPOTIFY_CLIENT_SECRET="b", GEMINI_API_KEY="c", YOUTUBE_API_KEY="y", TAVILY_API_KEY="tvly-t",
                      SUBSTACK_FEEDS="https://a.example/feed", LIFEOS_URL="https://x.example",
                      LIFEOS_EMAIL="e", LIFEOS_PASSWORD="p").items():
         monkeypatch.setenv(k, v)
@@ -41,3 +41,10 @@ def test_lifeos_is_read_only_in_tool_list(monkeypatch):
     s = _setup(monkeypatch)
     names = [t["name"] for t in s["tools"][0]["functionDeclarations"]]
     assert [n for n in names if n.startswith("lifeos")] == ["lifeos_read"]
+
+
+def test_live_setup_never_contains_google_search(monkeypatch):
+    """Live closes with 1011 (no quota) when googleSearch is in the setup; only function declarations are allowed."""
+    s = _setup(monkeypatch)
+    assert all(set(t) == {"functionDeclarations"} for t in s["tools"])
+    assert "googleSearch" not in json.dumps(s) and "google_search" not in json.dumps(s)

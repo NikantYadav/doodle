@@ -1,0 +1,86 @@
+{
+ "model": "hey_jarvis",
+ "note": "expected values from tools/wake host reference (ai-edge-litert + the same C frontend)",
+ "clips": [
+  {
+   "file": "hey_jarvis__lessac_en_US_1.0.wav",
+   "label": "Hey Jarvis, clean US voice",
+   "maxProb": 255,
+   "peakAvg": 255,
+   "detections": 1,
+   "cutoffU8": 247
+  },
+  {
+   "file": "alexa__lessac_en_US_1.0.wav",
+   "label": "\"Alexa\" (other word, must NOT wake)",
+   "maxProb": 0,
+   "peakAvg": 0,
+   "detections": 0,
+   "cutoffU8": 247
+  },
+  {
+   "file": "neg_travis__lessac_en_US_1.0.wav",
+   "label": "\"Hey Travis\" (must NOT wake)",
+   "maxProb": 199,
+   "peakAvg": 192,
+   "detections": 0,
+   "cutoffU8": 247
+  },
+  {
+   "file": "hey_jarvis__alan_en_GB_0.85.wav",
+   "label": "Hey Jarvis, British voice, fast",
+   "maxProb": 255,
+   "peakAvg": 255,
+   "detections": 1,
+   "cutoffU8": 247
+  },
+  {
+   "file": "neg_weather__ryan_en_US_1.0.wav",
+   "label": "Ordinary sentence (must NOT wake)",
+   "maxProb": 0,
+   "peakAvg": 0,
+   "detections": 0,
+   "cutoffU8": 247
+  },
+  {
+   "file": "okay_nabu__ryan_en_US_1.0.wav",
+   "label": "\"Okay Nabu\" (other word, must NOT wake)",
+   "maxProb": 0,
+   "peakAvg": 0,
+   "detections": 0,
+   "cutoffU8": 247
+  },
+  {
+   "file": "hj_indian_aup.wav",
+   "label": "Hey Jarvis, Indian-accented voice",
+   "maxProb": 255,
+   "peakAvg": 255,
+   "detections": 1,
+   "cutoffU8": 247
+  },
+  {
+   "file": "hj_indian_ksp_noise.wav",
+   "label": "Hey Jarvis, Indian-accented, room noise",
+   "maxProb": 255,
+   "peakAvg": 255,
+   "detections": 1,
+   "cutoffU8": 247
+  },
+  {
+   "file": "hj_quiet_m30.wav",
+   "label": "Hey Jarvis, 30 dB quieter (-53 dBFS)",
+   "maxProb": 255,
+   "peakAvg": 255,
+   "detections": 1,
+   "cutoffU8": 247
+  },
+  {
+   "file": "hj_reverb_noise.wav",
+   "label": "Hey Jarvis, reverberant room + noise",
+   "maxProb": 255,
+   "peakAvg": 255,
+   "detections": 1,
+   "cutoffU8": 247
+  }
+ ]
+}

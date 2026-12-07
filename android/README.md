@@ -62,8 +62,16 @@ tiny streaming TFLite models ESPHome uses for its voice satellites. No account, 
   `sliding_window_size` outputs `>` `int(cutoff * 255)` -> wake. After a detection (and after every start of the listener) the detector
   is blocked for 100 slices (about 1 s) exactly like ESPHome's `ignore_windows`, so one utterance triggers once.
   The engine is rebuilt on every start, which resets the model state.
-* **Sensitivity** slider moves the cutoff by up to +-0.20 around the manifest value (0.5 = as trained, so Hey Jarvis 0.97 -> 0.77 at
-  the right end, 0.995 at the left end). Raise it if the wake word is not heard (the Tab A mic is weak), lower it on false alarms.
+* **Sensitivity** slider (Settings > Wake word): middle = the default threshold, left = almost never (threshold 99.5 %), right =
+  wakes easily (50 %). The middle is 0.10 *below* the cutoff the model ships with (Hey Jarvis 0.97 -> 0.87), because on 2 h of real
+  read speech (LibriSpeech) there were no false accepts down to 0.70 while real voices score lower than the TTS the model was
+  trained on. Custom models keep their own cutoff in the middle. The 10-attempt test (below) suggests a value for your voice.
+* **Gain**: *Auto* (default) raises quiet speech up to +24 dB before the frontend and never clips loud speech; fixed 0..+30 dB is
+  selectable on the diagnostics screen. **Audio source**: VOICE_RECOGNITION (default), MIC, VOICE_COMMUNICATION (echo cancelled,
+  meant for music playing) or UNPROCESSED, also chosen there. Both are stored in `frizz_wake` preferences.
+* **Warm-up**: the detector is blocked for 20 slices (0.2 s) after every (re)start instead of ESPHome's 1 s. With the 1 s block a
+  phrase that starts within ~0.4 s of a restart (right after the end-of-session chime) was swallowed completely (40 % detected at
+  t = 0). After a detection the 1 s refractory period is unchanged.
 * **Import custom model**: Settings > Wake word > *Import .tflite + .json* and select **both** files at once. The app checks the
   `TFL3` header, the manifest, and that TFLite loads the model with input `[1, N, 40]` int8 / output `[1, 1]` uint8 before accepting
   it (stored in `files/wakewords/custom.*`), then offers *Custom: <wake_word>* in the list.
@@ -88,17 +96,60 @@ tiny streaming TFLite models ESPHome uses for its voice satellites. No account, 
 4. Copy both files to the tablet (`adb push hey_frizz.tflite hey_frizz.json /sdcard/Download/`) and import them in Settings.
    Tune with the sensitivity slider.
 
+#### Listener lifecycle (why it used to stop for good) and the watchdog
+
+The old engine ran one thread that, on `AudioRecord.read() < 0` (dead object, mic taken by another client) or any exception, set
+`running = false` and exited without telling anyone; the controller only looked at that flag when the UI came back to the
+foreground, and the screen kept saying "Hey Jarvis" was active. Other holes: `start()` failing after a session (mic not free yet)
+was shown once and never retried, a cancelled session job could leave `sessionRunning` stuck (wake never re-armed), a stale
+thread could clobber the `running` flag of its replacement, and an Android 11 silenced microphone (all-zero audio) was reported
+once and then ignored.
+
+`WakeSupervisor` (pure Kotlin, JVM-tested with a virtual clock) now owns the listener:
+
+* every end of the capture thread reports a reason: `WAKE`, `READ_ERROR`, `EXCEPTION`, `STALLED` (or `STOPPED` on request);
+* a watchdog (every 0.5 s) checks the last audio frame (3 s without = wedged, 5 s for the first frame), all-zero audio (3 s) and
+  `AudioRecordingCallback.isClientSilenced`; a silenced/zero microphone is reopened every 20 s, and after 15 s the app asks to be
+  brought to the foreground (needs *display over other apps*; at most once per 10 min), which un-silences a background-started
+  microphone service on Android 11;
+* a dead listener is restarted with backoff 0, 0.5, 1, 2, 4, 8, 15, 30 s (reset after 10 s of healthy audio) forever; fatal
+  errors (model missing, native library missing) are shown and not retried;
+* a wake that no session takes over (not configured, ...) re-arms itself after 6 s; the session coroutine is started `ATOMIC`
+  so a cancel cannot skip its `finally` (which re-arms the wake word); the UI coming back calls `kick()`;
+* the status row and the orb follow `WakeWordEngine.health` (LISTENING only after real audio frames arrived), not the return
+  value of `start()`;
+* all events are kept in a ring-buffer log (`files/wake-events.log`, survives process death; first line of every process start)
+  that the diagnostics screen shows.
+
+#### Wake word diagnostics (Settings > Wake word > *Wake word diagnostics*)
+
+Pauses the normal listener (mic released), runs its own probe through the same engine, and resumes the listener when closed.
+
+* live mic level (dBFS, with a -60 dBFS "hard for the model" line), live wake probability with a 2 s peak hold and the threshold line;
+* **Say it 10 times**: records the peak probability of each attempt (a missed attempt shows as ~0 %), then suggests a sensitivity
+  (highest threshold that still catches 9 of 10 with a 10 % margin, never below 60 %) with an *Apply* button;
+* audio source and gain selectors (persisted);
+* **Self-test**: bundled clips (`app/src/debug/assets/selftest`, so in the normal debug APK, expected values from
+  `tools/wake/make_selftest.py`) through the real on-device engine, expected vs actual (max probability, peak window average,
+  detections) plus the loaded native ABI. *All pass* = native code and TFLite behave on this ABI exactly like the PC reference, so a
+  failed wake is acoustic (level, noise, accent, music), the threshold, or the listener lifecycle (see the log). *Probabilities
+  differ or crash* = an ARM/runtime problem, not tuning;
+* throughput: frames/s (expect 25), feature slices/s (100), audio seconds per second (1.00; less = dropped audio), engine ms per
+  40 ms frame (CPU headroom);
+* the event log.
+
 #### Verifying the pipeline
 
 * `./gradlew testDebugUnitTest` checks the manifests/`TFL3` magic of the bundled models, the sensitivity-to-cutoff math and the
-  detector against golden probability sequences produced by the reference pipeline (Python `ai-edge-litert` + the same C frontend).
+  detector against golden probability sequences produced by the reference pipeline (Python `ai-edge-litert` + the same C frontend). Host evaluation tools: `tools/wake/gen_corpus.py` (Piper voices incl. Indian-accented CMU ARCTIC/VCTK speakers), `sweep.py` (level/noise/reverb/voice), `fa_libri.py` (false accepts per hour on real speech), `longrun.py` (hours of continuous audio incl. music), `startup.py` (warm-up), `make_selftest.py`.
 * Debug builds bundle a few synthetic clips and a receiver that pushes a WAV through the very same engine the microphone uses:
   ```bash
   adb shell am broadcast -a dev.frizz.tablet.debug.WAKE_SELFTEST -p dev.frizz.tablet \
       --es model hey_jarvis --es wav hey_jarvis__lessac_en_US_1.0.wav
   adb logcat -s WakeSelfTest        # detections=[...] maxProb=255 ...
   ```
-* `app/src/androidTest/.../WakeWordInstrumentedTest.kt` asserts detections/no false alarms on those clips on a device or emulator
+* `WakeSupervisorTest` covers every listener failure path (read error, exception, wedged thread, no first frame, zero audio, silenced flag, open failures, fatal error, stale events, unclean stop, pause/resume, kick) and 160 wake -> session -> re-arm cycles with random failures.
+* `app/src/androidTest/.../WakeWordInstrumentedTest.kt` asserts detections/no false alarms on those clips, the self-test against the host reference, and that the supervisor reports an honest state and releases the mic, on a device or emulator
   (`./gradlew connectedDebugAndroidTest`; for an x86_64 emulator add `-PwithX86`).
 
 #### Licences and attribution

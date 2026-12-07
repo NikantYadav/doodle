@@ -23,6 +23,11 @@ data class SessionInfo(
     val keyId: String? = null,
     /** Live model the hub chose for this session (without the "models/" prefix); null on older hubs. */
     val model: String? = null,
+    /** Last moment the token can OPEN a session (epoch ms); null on older hubs (then the session is never cached). */
+    val newSessionExpiresAt: Long? = null,
+    val expiresAt: Long? = null,
+    /** Raw Server-Timing header of the response (hub-side timings), for the log / About screen. */
+    val serverTiming: String? = null,
 )
 
 /** Optional card from POST /api/tools/{name} or reminders; rendered on the ambient screen. */
@@ -32,6 +37,18 @@ data class UiCard(
     val subtitle: String? = null,
     val image: String? = null,
     val items: List<String> = emptyList(),
+    /** video: 11 char YouTube id. */
+    val videoId: String? = null,
+    /** article: https url of the original (null if missing or not https). */
+    val url: String? = null,
+    /** article: plain text paragraphs separated by blank lines. */
+    val text: String? = null,
+    /** panel */
+    val panel: Panel? = null,
+    /** app: id, emoji and build status (building|ready|failed). */
+    val appId: String? = null,
+    val emoji: String? = null,
+    val status: String? = null,
 )
 
 data class ToolResult(
@@ -59,19 +76,48 @@ object HubParsing {
             model = (o["model"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: ((o["setup"] as? JsonObject)?.get("model") as? JsonPrimitive)?.contentOrNull
                     ?.removePrefix("models/")?.takeIf { it.isNotBlank() },
+            newSessionExpiresAt = (o["new_session_expires_at"] as? JsonPrimitive)?.longOrNull,
+            expiresAt = (o["expires_at"] as? JsonPrimitive)?.longOrNull,
         )
     }
 
+    private val videoIdRe = Regex("^[A-Za-z0-9_-]{11}$")
+
+    private fun str(o: JsonObject, k: String): String? =
+        (o[k] as? JsonPrimitive)?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    /** Tolerant card parser: a card of a known rich type that lacks its essentials degrades to a plain text card. */
     fun parseUiCard(e: JsonElement?): UiCard? {
         val o = e as? JsonObject ?: return null
-        return UiCard(
-            type = o["type"]?.jsonPrimitive?.contentOrNull ?: "text",
-            title = o["title"]?.jsonPrimitive?.contentOrNull,
-            subtitle = o["subtitle"]?.jsonPrimitive?.contentOrNull,
-            image = o["image"]?.jsonPrimitive?.contentOrNull,
-            items = (o["items"] as? JsonArray)?.map { it.jsonPrimitive.contentOrNull ?: it.toString() }
-                ?: emptyList(),
+        val type = str(o, "type") ?: "text"
+        val base = UiCard(
+            type = type,
+            title = str(o, "title"),
+            subtitle = str(o, "subtitle"),
+            image = str(o, "image"),
+            items = (o["items"] as? JsonArray)?.map { (it as? JsonPrimitive)?.contentOrNull ?: it.toString() } ?: emptyList(),
         )
+        return when (type) {
+            "video" -> {
+                val id = str(o, "video_id")?.trim()
+                if (id != null && videoIdRe.matches(id)) base.copy(videoId = id) else base.copy(type = "text")
+            }
+            "article" -> {
+                val url = str(o, "url")?.let { dev.frizz.tablet.tools.UrlPolicy.normalize(it) }
+                val text = str(o, "text")
+                if (url == null && text == null) base.copy(type = "text") else base.copy(url = url, text = text)
+            }
+            "panel" -> {
+                val p = PanelParsing.parse(o["panel"])
+                if (p != null) base.copy(panel = p, title = base.title ?: p.title) else base.copy(type = "text")
+            }
+            "app" -> {
+                val id = str(o, "app_id") ?: str(o, "id")
+                if (id != null) base.copy(appId = id, emoji = str(o, "emoji"), status = str(o, "status") ?: "ready")
+                else base.copy(type = "text")
+            }
+            else -> base
+        }
     }
 
     fun parseToolResult(body: String): ToolResult {

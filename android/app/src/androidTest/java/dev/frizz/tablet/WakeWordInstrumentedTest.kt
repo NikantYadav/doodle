@@ -2,8 +2,11 @@ package dev.frizz.tablet
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.frizz.tablet.data.SettingsStore
 import dev.frizz.tablet.wake.WakeModels
 import dev.frizz.tablet.wake.WakeSelfTest
+import dev.frizz.tablet.wake.WakeState
+import dev.frizz.tablet.wake.WakeWordEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,5 +59,36 @@ class WakeWordInstrumentedTest {
         val tight = run("hey_jarvis", "neg_travis__lessac_en_US_1.0.wav", 0.1f)
         assertTrue("loose=$loose tight=$tight", loose.cutoffU8 < tight.cutoffU8)
         assertEquals(0, tight.detectionsMs.size)
+    }
+
+    /** The on-device self-test (what the diagnostics screen runs): host reference == this device on every bundled clip. */
+    @Test fun selfTestMatchesHostReference() {
+        val r = WakeSelfTest.runAll(ctx)
+        assertTrue(r.verdict + " " + r.rows.filter { !it.ok }.map { it.exp.file + ": " + it.note + it.error }, r.allOk)
+        assertTrue(r.rows.size >= 8)
+    }
+
+    /**
+     * Real AudioRecord + supervisor: the engine must open, tell the truth about what it hears (LISTENING with frames, or
+     * SILENCED when the emulator mic is all zero), release the mic on stop() and be restartable straight away.
+     */
+    @Test fun listenerReportsHonestStateAndReleasesTheMic() {
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+            .grantRuntimePermission(ctx.packageName, android.Manifest.permission.RECORD_AUDIO)
+        val engine = WakeWordEngine(ctx)
+        val s = SettingsStore.get(ctx).current
+        repeat(3) { round ->
+            engine.start(s) { }
+            var st = engine.health.value.state
+            val t0 = System.currentTimeMillis()
+            while (System.currentTimeMillis() - t0 < 9000 && st != WakeState.LISTENING && st != WakeState.SILENCED) { Thread.sleep(100); st = engine.health.value.state }
+            assertTrue("round $round state $st", st == WakeState.LISTENING || st == WakeState.SILENCED)
+            engine.stop()
+            assertEquals(WakeState.OFF, engine.health.value.state)
+            // the microphone is free again immediately
+            val rec = android.media.AudioRecord(android.media.MediaRecorder.AudioSource.MIC, 16000, android.media.AudioFormat.CHANNEL_IN_MONO,
+                android.media.AudioFormat.ENCODING_PCM_16BIT, 4096)
+            assertEquals(android.media.AudioRecord.STATE_INITIALIZED, rec.state); rec.release()
+        }
     }
 }

@@ -80,9 +80,27 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
 
     // ---- lifecycle -------------------------------------------------------------------------------
 
+    /** Last status text that came from the wake listener's health (so it is cleared again when the listener recovers). */
+    private var wakeStatusText = ""
+    private var healthJob: Job? = null
+
     fun start() {
         sounds.init()
         AssistantState.update { it.copy(serviceRunning = true) }
+        // The UI's "listening" state follows what the listener REALLY does (frames flowing), not that start() returned.
+        if (healthJob == null) healthJob = scope.launch {
+            wake.health.collect { h ->
+                AssistantState.update {
+                    val st = when {
+                        h.userMessage.isNotEmpty() -> h.userMessage
+                        it.status == wakeStatusText -> ""
+                        else -> it.status
+                    }
+                    wakeStatusText = h.userMessage
+                    it.copy(wakeWordActive = h.listening, wakeWordLabel = if (h.listening) h.label else "", status = st)
+                }
+            }
+        }
         startWake()
         if (pollJob == null) pollJob = scope.launch { pollReminders() }
         if (weatherJob == null) weatherJob = scope.launch { pollWeather() }
@@ -91,6 +109,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     fun shutdown() {
         stopRequested = true
         sessionJob?.cancel()
+        healthJob?.cancel(); healthJob = null
         wake.stop(); mic.stop(); player.stop()
         timers.shutdown()
         sounds.release()
@@ -101,6 +120,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     /** Called when the UI (re)appears or settings changed. */
     fun ensure(fromUi: Boolean, reload: Boolean) {
         if (sessionActive) return
+        if (fromUi && !reload) wake.kick("app came to the foreground")   // reopens a dead/silenced listener right away
         if (reload || (fromUi && micBlocked) || !wake.isRunning) {
             wake.stop()
             micBlocked = false
@@ -114,7 +134,6 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     private fun startWake() {
         if (sessionActive) return
         val s = settings.current
-        AssistantState.update { it.copy(wakeWordActive = false, wakeWordLabel = "") }
         when {
             !s.configured -> setStatus("Open settings to enter hub URL and device key")
             !hasMicPermission() -> setStatus("Microphone permission needed")
@@ -124,11 +143,8 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                     micBlocked = true
                     setStatus("Microphone blocked by Android (service started from boot). Open the app once.")
                 }) { scope.launch { onWakeWord() } }
-                if (err != null) setStatus(err)
-                else {
-                    AssistantState.update { it.copy(wakeWordActive = true, wakeWordLabel = wake.label) }
-                    setStatus("")
-                }
+                // The supervisor keeps retrying on failure; wake.health drives wakeWordActive and the status text.
+                if (err != null) Log.w(TAG, "wake start: $err")
             }
         }
     }
@@ -160,7 +176,9 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         if (!hasMicPermission()) { fail("Microphone permission missing", speak = true); return }
         stopRequested = false
         sessionRunning = true
-        sessionJob = scope.launch {
+        // ATOMIC: a cancel (tap / stop) arriving before the coroutine starts must not skip the finally below, or
+        // sessionRunning would stay true forever and the wake word would never be re-armed.
+        sessionJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
             wake.stop() // joins the wake thread -> AudioRecord released
             sounds.stopSpeaking()
             sounds.chime(true)

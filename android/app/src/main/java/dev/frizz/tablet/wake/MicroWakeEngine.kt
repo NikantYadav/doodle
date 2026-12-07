@@ -32,6 +32,14 @@ class MicroWakeEngine(
         private set
     @Volatile var invokeCount = 0L
         private set
+    /** Latest raw model output (0..255) and the window average the detector compares with the cutoff. */
+    @Volatile var lastProbability = 0
+        private set
+    val windowAverage: Int get() = detector.average
+    val peakAverage: Int get() = detector.peakAverage
+    /** Slices produced by the frontend (10 ms each). */
+    @Volatile var sliceCount = 0L
+        private set
 
     init {
         val model = ByteBuffer.allocateDirect(modelBytes.size).order(ByteOrder.nativeOrder()).put(modelBytes)
@@ -62,6 +70,7 @@ class MicroWakeEngine(
     /** Returns true as soon as the wake word is detected inside this chunk. */
     fun process(pcm: ShortArray, len: Int): Boolean {
         val n = frontend.process(pcm, len, features)
+        sliceCount += n
         for (i in 0 until n) {
             modelIn.position(stepIndex * MicroFrontend.FEATURES)
             modelIn.put(features, i * MicroFrontend.FEATURES, MicroFrontend.FEATURES)
@@ -73,6 +82,7 @@ class MicroWakeEngine(
                 interpreter.run(modelIn, modelOut)
                 probability = modelOut.get(0).toInt() and 0xFF
                 invokeCount++
+                lastProbability = probability
                 if (probability > maxProbability) maxProbability = probability
             }
             if (detector.onSlice(probability)) return true

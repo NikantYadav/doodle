@@ -10,7 +10,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-class HubException(message: String, val code: Int = 0) : IOException(message)
+class HubException(message: String, val code: Int = 0, val retryAfterMs: Long? = null) : IOException(message)
 
 /** Plain HTTPS client for the Frizz hub (see CONTRACT.md). */
 class HubClient(

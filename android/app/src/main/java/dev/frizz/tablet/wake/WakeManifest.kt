@@ -51,17 +51,39 @@ data class WakeManifest(
 }
 
 /**
- * Maps the settings slider (0..1, 0.5 = "as trained") to the detection threshold. Higher sensitivity lowers the
- * cutoff, i.e. more detections and more false alarms. Range is +-0.2 around the manifest value.
+ * Maps the settings slider (0..1) to the detection threshold (probability the 5-window average has to exceed).
+ *
+ * Middle (0.5) is the *default threshold*: for the bundled models that is [BUNDLED_SHIFT] below the cutoff shipped in the
+ * manifest (hey_jarvis 0.97 -> 0.87): on 2 h of real read speech (LibriSpeech) there were 0 false accepts down to 0.70
+ * and TTS "Hey Jarvis" is detected equally well at 0.85 as at 0.97, while real mics/voices score lower than the TTS the
+ * model was trained on. Left end = 0.995 (almost never), right end = 0.50 (very easy). Custom imports keep their own
+ * cutoff at the middle ([shift] = 0).
  */
 object WakeSensitivity {
     const val DEFAULT = 0.5f
-    private const val SPAN = 0.4
-    private const val MIN_CUTOFF = 0.50
-    private const val MAX_CUTOFF = 0.995
+    const val BUNDLED_SHIFT = 0.10
+    const val MIN_CUTOFF = 0.50
+    const val MAX_CUTOFF = 0.995
 
-    fun effectiveCutoff(manifestCutoff: Double, sensitivity: Float): Double =
-        (manifestCutoff - (sensitivity.coerceIn(0f, 1f) - DEFAULT) * SPAN).coerceIn(MIN_CUTOFF, MAX_CUTOFF)
+    fun shiftFor(modelId: String) = if (modelId == WakeModels.CUSTOM) 0.0 else BUNDLED_SHIFT
+
+    fun baseCutoff(manifestCutoff: Double, shift: Double = BUNDLED_SHIFT) = (manifestCutoff - shift).coerceIn(MIN_CUTOFF, MAX_CUTOFF)
+
+    fun effectiveCutoff(manifestCutoff: Double, sensitivity: Float, shift: Double = BUNDLED_SHIFT): Double {
+        val base = baseCutoff(manifestCutoff, shift)
+        val s = sensitivity.coerceIn(0f, 1f).toDouble()
+        return if (s <= 0.5) MAX_CUTOFF + (base - MAX_CUTOFF) * (s / 0.5)
+        else base + (MIN_CUTOFF - base) * ((s - 0.5) / 0.5)
+    }
+
+    /** Inverse of [effectiveCutoff] (for "apply the suggestion"). */
+    fun sensitivityFor(manifestCutoff: Double, cutoff: Double, shift: Double = BUNDLED_SHIFT): Float {
+        val base = baseCutoff(manifestCutoff, shift)
+        val c = cutoff.coerceIn(MIN_CUTOFF, MAX_CUTOFF)
+        val s = if (c >= base) 0.5 * (MAX_CUTOFF - c) / (MAX_CUTOFF - base).coerceAtLeast(1e-9)
+        else 0.5 + 0.5 * (base - c) / (base - MIN_CUTOFF).coerceAtLeast(1e-9)
+        return s.toFloat().coerceIn(0f, 1f)
+    }
 
     /** ESPHome quantises the cutoff with a plain truncating `int(cutoff * 255)` and compares uint8 model outputs. */
     fun cutoffU8(cutoff: Double): Int = (cutoff * 255).toInt()

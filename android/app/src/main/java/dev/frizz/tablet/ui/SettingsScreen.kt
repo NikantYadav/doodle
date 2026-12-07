@@ -108,6 +108,7 @@ fun SettingsScreen(store: SettingsStore, onRequestMic: () -> Unit, onClose: () -
     }
     val bundled = remember { WakeModels.bundled(ctx) }
     var kwMenu by remember { mutableStateOf(false) }
+    var showWakeDiag by remember { mutableStateOf(false) }
     var section by remember { mutableStateOf(Sec.Connection) }
 
     // Re-read permission state whenever we come back from a system settings screen.
@@ -185,11 +186,12 @@ fun SettingsScreen(store: SettingsStore, onRequestMic: () -> Unit, onClose: () -
                     val base = remember(wakeWord, customInfo) {
                         try { WakeModels.load(ctx, wakeWord).manifest.probabilityCutoff } catch (_: Exception) { null }
                     }
-                    val shown = base?.let { "  (threshold ${"%.0f".format(WakeSensitivity.effectiveCutoff(it, sensitivity) * 100)} %)" } ?: ""
+                    val shown = base?.let { "  (threshold ${"%.0f".format(WakeSensitivity.effectiveCutoff(it, sensitivity, WakeSensitivity.shiftFor(wakeWord)) * 100)} %)" } ?: ""
                     Text("Sensitivity: ${"%.2f".format(sensitivity)}$shown", fontSize = 17.sp)
                     Slider(sensitivity, { sensitivity = it }, valueRange = 0f..1f)
                     Text("Left: fewer false alarms. Right: reacts more easily. Middle = as trained.", fontSize = 13.sp, color = pal.textDim)
                 }
+                OutlinedButton(onClick = { showWakeDiag = true }, modifier = Modifier.height(52.dp)) { Text("Wake word diagnostics", fontSize = 16.sp) }
                 Text("Offline microWakeWord models by ESPHome (Apache-2.0). No account or key needed.", fontSize = 13.sp, color = pal.textFaint)
             }
             Sec.Display -> {
@@ -273,6 +275,7 @@ fun SettingsScreen(store: SettingsStore, onRequestMic: () -> Unit, onClose: () -
                 SaveBar(canSave, store.current.configured, { store.save(current()); onClose() }, onClose)
             }
         }
+        if (showWakeDiag) WakeDiagnosticsScreen(onClose = { showWakeDiag = false })
     }
 }
 

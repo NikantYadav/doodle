@@ -10,10 +10,14 @@ class MicroFrontend(stepMs: Int = 10) : AutoCloseable {
         const val FEATURES = 40
         init { System.loadLibrary("mwwfrontend") }
 
+        @JvmStatic private external fun nativeAbi(): String
         @JvmStatic private external fun nativeCreate(stepMs: Int): Long
         @JvmStatic private external fun nativeFree(h: Long)
         @JvmStatic private external fun nativeReset(h: Long)
         @JvmStatic private external fun nativeProcess(h: Long, pcm: ShortArray, len: Int, out: ByteArray): Int
+
+        /** ABI of the native library that is really loaded (arm64-v8a on the SM-T515). */
+        fun loadedAbi(): String = try { nativeAbi() } catch (e: Throwable) { "unavailable: ${e.javaClass.simpleName}" }
 
         fun maxSlices(samples: Int) = samples / 160 + 2
     }

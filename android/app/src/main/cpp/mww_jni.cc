@@ -5,6 +5,22 @@
 
 extern "C" {
 
+/** ABI this library was compiled for (what actually got loaded on the device). */
+JNIEXPORT jstring JNICALL Java_dev_frizz_tablet_wake_MicroFrontend_nativeAbi(JNIEnv* env, jclass) {
+#if defined(__aarch64__)
+  const char* abi = "arm64-v8a";
+#elif defined(__arm__)
+  const char* abi = "armeabi-v7a";
+#elif defined(__x86_64__)
+  const char* abi = "x86_64";
+#elif defined(__i386__)
+  const char* abi = "x86";
+#else
+  const char* abi = "unknown";
+#endif
+  return env->NewStringUTF(abi);
+}
+
 JNIEXPORT jlong JNICALL Java_dev_frizz_tablet_wake_MicroFrontend_nativeCreate(JNIEnv*, jclass, jint stepMs) {
   return reinterpret_cast<jlong>(mww_frontend_create(stepMs));
 }

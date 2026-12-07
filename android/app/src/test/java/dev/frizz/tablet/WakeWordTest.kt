@@ -48,18 +48,26 @@ class WakeWordTest {
 
     // ---- sensitivity -> cutoff --------------------------------------------------------------------------
 
-    @Test fun sensitivityMapsAroundManifestCutoff() {
-        assertEquals(0.97, WakeSensitivity.effectiveCutoff(0.97, 0.5f), 1e-9)
-        assertEquals(247, WakeSensitivity.cutoffU8(WakeSensitivity.effectiveCutoff(0.97, 0.5f)))
-        assertTrue(WakeSensitivity.effectiveCutoff(0.97, 1f) < 0.97)
-        assertTrue(WakeSensitivity.effectiveCutoff(0.97, 0f) > 0.97)
-        assertEquals(0.77, WakeSensitivity.effectiveCutoff(0.97, 1f), 1e-6)
+    @Test fun sensitivityMapsAroundDefaultCutoff() {
+        // middle = manifest cutoff minus the bundled shift (hey_jarvis 0.97 -> 0.87); custom models keep their own
+        assertEquals(0.87, WakeSensitivity.effectiveCutoff(0.97, 0.5f), 1e-9)
+        assertEquals(0.97, WakeSensitivity.effectiveCutoff(0.97, 0.5f, shift = 0.0), 1e-9)
+        assertEquals(221, WakeSensitivity.cutoffU8(WakeSensitivity.effectiveCutoff(0.97, 0.5f)))
+        // wide, useful range: left end almost never wakes, right end wakes at half-confidence
         assertEquals(0.995, WakeSensitivity.effectiveCutoff(0.97, 0f), 1e-9)
+        assertEquals(0.50, WakeSensitivity.effectiveCutoff(0.97, 1f), 1e-9)
         assertEquals(0.5, WakeSensitivity.effectiveCutoff(0.55, 1f), 1e-9)
-        // monotonic
+        // monotonic (higher sensitivity never raises the cutoff)
         var prev = 2.0
-        for (i in 0..20) { val c = WakeSensitivity.effectiveCutoff(0.9, i / 20f); assertTrue(c <= prev); prev = c }
+        for (i in 0..40) { val c = WakeSensitivity.effectiveCutoff(0.9, i / 40f); assertTrue(c <= prev); prev = c }
         assertEquals(229, WakeSensitivity.cutoffU8(0.9))
+    }
+
+    @Test fun sensitivityInverseRoundTrips() {
+        for (c in listOf(0.99, 0.95, 0.87, 0.8, 0.7, 0.6, 0.5)) {
+            val s = WakeSensitivity.sensitivityFor(0.97, c)
+            assertEquals("cutoff $c", c, WakeSensitivity.effectiveCutoff(0.97, s), 1e-4)
+        }
     }
 
     // ---- detector vs. golden sequences produced by the reference pipeline (tools/wake/make_golden.py) -------
@@ -111,7 +119,7 @@ class WakeWordTest {
     // ---- warm-up / refractory behaviour -----------------------------------------------------------------
 
     @Test fun warmupBlocksDetectionForFirstSecond() {
-        val d = MicroWakeDetector(5, 200)
+        val d = MicroWakeDetector(5, 200, warmupSlices = 100)
         var first = -1
         for (slice in 0 until 400) {
             // a model that screams "wake word" from the very first invoke
@@ -120,6 +128,19 @@ class WakeWordTest {
             if (d.onSlice(if (slice < 150 && p != -1) 10 else p) && first < 0) first = slice
         }
         assertTrue("first detection at slice $first", first >= 100)
+    }
+
+    @Test fun shortWarmupDoesNotDropAWordSaidRightAfterStart() {
+        // regression for the 1 s start-up block: a hot model during the block used to swallow the phrase entirely
+        fun firstHit(det: MicroWakeDetector): Int {
+            for (slice in 0 until 300) {
+                val hot = slice in 40..90 // the model peaks at the END of a word that began right after the start
+                if (det.onSlice(if (slice % 3 == 2) (if (hot) 255 else 3) else -1)) return slice
+            }
+            return -1
+        }
+        assertTrue("default warm-up still catches it", firstHit(MicroWakeDetector(5, 200)) in 40..110)
+        assertEquals("ESPHome's 1 s block drops it", -1, firstHit(MicroWakeDetector(5, 200, warmupSlices = 100)))
     }
 
     @Test fun refractoryPeriodAfterDetection() {

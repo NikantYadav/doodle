@@ -19,6 +19,7 @@ object ToolRouter {
     val KNOWN_DEVICE_TOOLS = setOf(
         "set_timer", "cancel_timer", "set_volume", "set_brightness",
         "open_app", "stop_listening", "get_device_status",
+        "open_url", "media_control", "close_screen", "set_guest_mode",
     )
 
     fun targetFor(name: String, targets: Map<String, String>): ToolTarget =

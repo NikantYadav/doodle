@@ -1,109 +1,112 @@
 package dev.frizz.tablet.wake
 
-import android.annotation.SuppressLint
+import android.Manifest
+import android.app.ActivityManager
 import android.content.Context
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
-import android.os.Process
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings as AndroidSettings
 import android.util.Log
+import androidx.core.content.ContextCompat
 import dev.frizz.tablet.data.Settings
+import dev.frizz.tablet.data.SettingsStore
+import dev.frizz.tablet.ui.MainActivity
+import kotlinx.coroutines.flow.StateFlow
+
+/** Process-wide hooks used by the diagnostics screen. */
+object WakeRuntime {
+    @Volatile var engine: WakeWordEngine? = null
+    @Volatile private var inited = false
+    val log: WakeEventLog get() = WakeEventLog.global
+
+    @Synchronized fun init(ctx: Context) {
+        if (inited) return
+        inited = true
+        WakeEventLog.global = WakeEventLog(java.io.File(ctx.applicationContext.filesDir, "wake-events.log"))
+        log.add("---- process started (pid ${android.os.Process.myPid()}) ${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE} " +
+            "abis=${Build.SUPPORTED_ABIS.joinToString("/")} ----")
+    }
+}
 
 /**
- * microWakeWord (ESPHome's open-source TFLite wake word models) with our own AudioRecord loop, so that the mic is
- * held ONLY while listening for the wake word and is fully released in stop() before a live session opens its own
- * AudioRecord. Everything runs offline; no keys or accounts.
+ * microWakeWord (ESPHome's open-source TFLite wake word models) with our own AudioRecord loop, so that the mic is held
+ * ONLY while listening for the wake word and is fully released in [stop] before a live session opens its own
+ * AudioRecord. The actual lifecycle (restart after death, watchdog, backoff) lives in [WakeSupervisor]; this class is
+ * the Android glue and keeps the old API (start/stop/isRunning/label).
  */
 class WakeWordEngine(private val ctx: Context) {
-    companion object {
-        private const val TAG = "WakeWordEngine"
-        private const val RATE = 16000
-        /** 40 ms per read. */
-        private const val FRAME = 640
-    }
+    companion object { private const val TAG = "WakeWordEngine" }
 
-    @Volatile private var thread: Thread? = null
-    @Volatile private var running = false
+    private val app = ctx.applicationContext
+    private val store = SettingsStore.get(app)
+    private val prefs = WakePrefs(app)
+    private val exec = ThreadWakeExecutor()
     @Volatile var label: String = ""
         private set
 
-    val isRunning get() = running
+    private val supervisor: WakeSupervisor
 
-    /** Returns null on success or a human readable error. */
-    @SuppressLint("MissingPermission")
-    @Synchronized
-    fun start(s: Settings, onSilent: () -> Unit = {}, onWake: () -> Unit): String? {
-        if (running) return null
-        // A fresh engine (new Interpreter => zeroed streaming state, new detector => 1 s warm-up) on every start.
-        val engine = try {
-            val m = WakeModels.load(ctx, s.wakeWord)
-            label = m.manifest.wakeWord
-            val cutoff = WakeSensitivity.effectiveCutoff(m.manifest.probabilityCutoff, s.wakeSensitivity)
-            MicroWakeEngine(m.bytes, m.manifest, WakeSensitivity.cutoffU8(cutoff), FRAME)
-        } catch (e: WakeModelException) {
-            Log.e(TAG, "wake word init failed", e)
-            return "Wake word: ${e.message}"
-        } catch (e: Throwable) { // includes UnsatisfiedLinkError if a native lib is missing for this ABI
-            Log.e(TAG, "wake word init failed", e)
-            return "Wake word init failed: ${e.message}"
-        }
-
-        val minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val rec = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, FRAME * 2 * 8),
-            )
-        } catch (e: Exception) { engine.close(); return "Mic unavailable: ${e.message}" }
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
-            rec.release(); engine.close(); return "Mic unavailable (AudioRecord not initialised)"
-        }
-        try { rec.startRecording() } catch (e: Exception) {
-            rec.release(); engine.close(); return "Mic unavailable: ${e.message}"
-        }
-        running = true
-        thread = Thread({
-            try { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) } catch (_: Throwable) {}
-            val buf = ShortArray(FRAME)
-            var zeroFrames = 0
-            var silentReported = false
-            val silentLimit = RATE / FRAME * 3 // ~3 s of digital silence => mic is being silenced by the OS
-            try {
-                while (running) {
-                    var off = 0
-                    while (running && off < FRAME) {
-                        val n = rec.read(buf, off, FRAME - off)
-                        if (n < 0) { running = false; break }
-                        off += n
-                    }
-                    if (!running) break
-                    if (!silentReported) {
-                        if (buf.all { it.toInt() == 0 }) {
-                            if (++zeroFrames >= silentLimit) { silentReported = true; onSilent() }
-                        } else zeroFrames = 0
-                    }
-                    if (engine.process(buf, FRAME)) {
-                        running = false
-                        onWake()
-                    }
-                }
-            } catch (e: Throwable) {
-                Log.e(TAG, "wake loop error", e)
-            } finally {
-                running = false
-                try { rec.stop() } catch (_: Exception) {}
-                rec.release()
-                engine.close()
-            }
-        }, "frizz-wake").also { it.start() }
-        return null
+    init {
+        WakeRuntime.init(app)
+        supervisor = WakeSupervisor(exec, ::openListener, WakeRuntime.log) { label }
+        WakeRuntime.engine = this
     }
 
-    /** Blocks (briefly) until the AudioRecord is released. */
-    @Synchronized
-    fun stop() {
-        running = false
-        val t = thread; thread = null
-        if (t != null && t !== Thread.currentThread()) try { t.join(1000) } catch (_: InterruptedException) {}
+    /** What the listener REALLY does; drive the UI from this, never from "start() returned null". */
+    val health: StateFlow<WakeHealth> get() = supervisor.health
+    val isRunning get() = supervisor.isRunning
+
+    private fun hasMic() = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun openListener(events: ListenerEvents): OpenResult {
+        if (!hasMic()) return OpenResult.Fail("Microphone permission missing")
+        val s = store.current
+        val m = try { WakeModels.load(app, s.wakeWord) } catch (e: WakeModelException) { return OpenResult.Fail("Wake word: ${e.message}", fatal = true) }
+        label = m.manifest.wakeWord
+        val cutoff = WakeSensitivity.effectiveCutoff(m.manifest.probabilityCutoff, s.wakeSensitivity, WakeSensitivity.shiftFor(m.id))
+        val spec = WakeSpec(m, WakeSensitivity.cutoffU8(cutoff), prefs.source, prefs.gainDb)
+        WakeRuntime.log.add("open: model=${m.id} cutoff=${"%.3f".format(cutoff)} (${spec.cutoffU8}/255) source=${spec.source.id} gain=${WakePrefs.gainLabel(spec.gainDb)}")
+        return AudioWakeListener.open(app, spec, events, exec::now, WakeRuntime.log)
+    }
+
+    /** Returns null when listening, else why the first attempt failed (the supervisor keeps retrying on its own). */
+    fun start(s: Settings, onSilent: () -> Unit = {}, onWake: () -> Unit): String? {
+        label = try { WakeModels.load(app, s.wakeWord).manifest.wakeWord } catch (_: Exception) { "" }
+        return supervisor.start(object : WakeCallbacks {
+            override fun onWake() = onWake()
+            override fun onSilent() = onSilent()
+            override fun onNeedForeground() = bringAppToForeground()
+        })
+    }
+
+    /** Fully releases the microphone (a session needs it). The supervisor will not restart it until [start]. */
+    fun stop() = supervisor.stop("controller")
+
+    /** The UI came back or something looks off: reopen now unless the listener is healthy. */
+    fun kick(reason: String) = supervisor.kick(reason)
+
+    /** Diagnostics screen: give the mic away and block until it is released / take it back. */
+    fun setPaused(paused: Boolean) = supervisor.setPaused(paused)
+
+    private fun appInForeground(): Boolean = try {
+        val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        am.runningAppProcesses?.any { it.pid == android.os.Process.myPid() && it.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND } == true
+    } catch (_: Exception) { false }
+
+    /**
+     * Android 11 silences the capture of a microphone foreground service that was (re)started from the background
+     * (boot, process restart). Re-posting startForeground from a visible activity fixes it, so bring the activity up.
+     * Needs "display over other apps"; rate limited by the supervisor.
+     */
+    private fun bringAppToForeground() {
+        if (appInForeground()) { WakeRuntime.log.add("silenced while the app is already in front: not relaunching"); return }
+        if (Build.VERSION.SDK_INT >= 23 && !AndroidSettings.canDrawOverlays(app)) {
+            WakeRuntime.log.add("silenced, but 'display over other apps' is not granted: cannot open the app by itself"); return
+        }
+        try {
+            app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            WakeRuntime.log.add("opened the app to un-silence the microphone")
+        } catch (e: Exception) { Log.w(TAG, "cannot open app: ${e.message}") }
     }
 }

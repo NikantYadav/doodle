@@ -16,3 +16,16 @@ python tools/wake/make_golden.py      # regenerates app/src/test/resources/golde
 ```
 `ref.py` is the ESPHome `streaming_model.cpp` logic in Python (stride from the input tensor, ring of uint8 probabilities,
 `int(cutoff*255)`, strict `sum > cutoff*window`, `ignore_windows` starting at -100).
+
+## Evaluation tools (added for the "wake word stops working" investigation)
+Run heavy jobs through `tools/heavy.sh`; keep voices/corpus/LibriSpeech under `~/.cache/frizz-scratch` (set `WAKE_WORK`).
+```bash
+export WAKE_WORK=~/.cache/frizz-scratch PYTHONPATH=tools/wake WAKE_FRONTEND_LIB=<hostbuild>/libmwwfrontend.so
+python tools/wake/gen_corpus.py                 # needs piper voices in $WAKE_WORK/voices (en_US-arctic/lessac/ryan/amy/libritts_r, en_GB-vctk/alan/jenny, hi_IN-*)
+SWEEP_PROCS=2 python tools/wake/sweep.py [--preproc agc|gain12|...] [--conds "clean -40,room-noise"] [--out r.json]
+python tools/wake/fa_libri.py <LibriSpeech/dev-clean> --hours 2 --gain-db -30 --floor -62
+python tools/wake/longrun.py --hours 6          # one streaming run: silence/room/TV/music backgrounds, "Hey Jarvis" every minute
+python tools/wake/startup.py                    # phrase right after a fresh start vs detector warm-up
+python tools/wake/make_selftest.py              # rewrites app/src/debug/assets/selftest (clips + expected.json)
+```
+`sweep.py`'s `agc` pre-processor mirrors `WakeAgc.kt`; keep them in sync.

@@ -186,3 +186,9 @@ Sandbox (tablet): separate WebView, opaque origin, NO network at all (block ever
 no file/content access, no permissions, no popups, no navigation, no cookies. The tablet injects the CSP and the bridge itself.
 The only bridge is `window.frizz`: `save(obj)`, `load()` → Promise(obj|null), `say(text)` (only after a real tap, max 300 chars),
 `close()`, `theme` ("light"|"dark"). It must not reach hub tools, keys, settings or other apps' state.
+
+## Lyrics (tablet only; the hub just declares the tool)
+- Device tool `show_lyrics(on: bool)` → `{"ok":true,"synced":bool}` or `{"ok":false,"error":"No lyrics found for this song"}`.
+- Track, position and play state come from Android media sessions (notification access), not from polling the Spotify API.
+- Lyrics come from `https://lrclib.net/api/get` (track_name, artist_name, album_name, duration in seconds), then `/api/search`.
+  No key. Generic User-Agent, no user data. Lyric text is display-only: never sent to Gemini or the hub, never in tool results.

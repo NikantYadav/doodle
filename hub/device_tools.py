@@ -58,4 +58,9 @@ DEVICE_TOOLS: list[dict] = [
         "description": "Guest mode on hides private data. Off is done in Settings.",
         "parameters": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]},
     },
+    {
+        "name": "show_lyrics",
+        "description": "Show or hide lyrics of the playing song.",
+        "parameters": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]},
+    },
 ]

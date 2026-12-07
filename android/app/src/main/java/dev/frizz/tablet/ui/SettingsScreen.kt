@@ -77,6 +77,7 @@ private enum class Sec(val title: String, val blurb: String) {
     Wake("Wake word", "Offline detection"),
     Display("Display", "Theme and clock"),
     Audio("Audio", "Microphone and conversation"),
+    Music("Music", "Now playing and lyrics"),
     Permissions("Permissions", "What Android needs to allow"),
     About("About", "Version and licences"),
 }
@@ -205,6 +206,7 @@ fun SettingsScreen(store: SettingsStore, onRequestMic: () -> Unit, onClose: () -
                 Text("End conversation after ${idle.toInt()} s of silence", fontSize = 17.sp)
                 Slider(idle, { idle = it }, valueRange = 6f..30f)
             }
+            Sec.Music -> dev.frizz.tablet.nowplaying.MusicSettingsSection(store, live, tick)
             Sec.Permissions -> {
                 @Suppress("UNUSED_EXPRESSION") tick
                 PermRow("Microphone", Perms.mic(ctx)) { onRequestMic() }

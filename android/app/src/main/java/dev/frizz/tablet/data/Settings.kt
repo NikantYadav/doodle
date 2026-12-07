@@ -26,6 +26,10 @@ data class Settings(
     val duckMode: String = "lower",
     /** Reader body text size in sp. */
     val readerTextSp: Int = 22,
+    /** Open the lyrics screen by itself when a song with lyrics plays. */
+    val lyricsAuto: Boolean = true,
+    /** Lyrics timing shift in ms (-3000..3000): positive = lyrics later (Bluetooth speakers lag). */
+    val lyricsOffsetMs: Int = 0,
 ) {
     val configured: Boolean get() = hubUrl.isNotBlank() && deviceKey.isNotBlank()
     val wakeWordEnabled: Boolean get() = wakeWord != WakeModels.OFF
@@ -62,6 +66,8 @@ class SettingsStore private constructor(ctx: Context) {
         guestMode = prefs.getBoolean("guestMode", false),
         duckMode = prefs.getString("duckMode", "lower") ?: "lower",
         readerTextSp = prefs.getInt("readerTextSp", 22).coerceIn(16, 40),
+        lyricsAuto = prefs.getBoolean("lyricsAuto", true),
+        lyricsOffsetMs = prefs.getInt("lyricsOffsetMs", 0).coerceIn(-3000, 3000),
     )
 
     fun save(s: Settings) {
@@ -77,6 +83,8 @@ class SettingsStore private constructor(ctx: Context) {
             .putBoolean("guestMode", s.guestMode)
             .putString("duckMode", s.duckMode)
             .putInt("readerTextSp", s.readerTextSp.coerceIn(16, 40))
+            .putBoolean("lyricsAuto", s.lyricsAuto)
+            .putInt("lyricsOffsetMs", s.lyricsOffsetMs.coerceIn(-3000, 3000))
             .apply()
         _flow.value = load()
     }

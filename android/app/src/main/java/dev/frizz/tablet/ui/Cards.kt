@@ -79,6 +79,10 @@ fun rememberAlbumTint(url: String?): State<Color?> {
     val ctx = LocalContext.current
     return produceState<Color?>(null, url) {
         value = null
+        if (dev.frizz.tablet.nowplaying.ArtRegistry.isLocal(url)) {      // live art: the tint was computed from this very picture
+            value = dev.frizz.tablet.nowplaying.ArtRegistry.tint(url)?.let { Color(it) }
+            return@produceState
+        }
         if (url.isNullOrBlank()) return@produceState
         try {
             val req = ImageRequest.Builder(ctx).data(url).size(48).allowHardware(false).build()
@@ -150,20 +154,17 @@ fun NowPlayingCard(card: UiCard, modifier: Modifier = Modifier, art: Dp) {
             val shape = RoundedCornerShape(art * 0.14f)
             val artMod = Modifier.size(art)
                                 .clip(shape)
-            if (!card.image.isNullOrBlank()) {
-                AsyncImage(model = card.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = artMod)
-            } else {
-                Box(artMod.background(pal.control), contentAlignment = Alignment.Center) { NoteGlyph(pal.textDim, art * 0.5f) }
-            }
+            dev.frizz.tablet.nowplaying.NowPlayingArt(card, artMod, art)
             Spacer(Modifier.width(24.dp))
             Column(Modifier.weight(1f)) {
-                Text("Now playing", fontSize = 16.sp, color = pal.accent, fontWeight = FontWeight.Medium)
+                dev.frizz.tablet.nowplaying.NowPlayingLabel(card)
                 Spacer(Modifier.height(6.dp))
                 Text(card.title.orEmpty(), fontSize = if (art > 120.dp) 34.sp else 24.sp, fontWeight = FontWeight.SemiBold, color = pal.text,
                     maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = if (art > 120.dp) 40.sp else 30.sp)
                 if (!card.subtitle.isNullOrBlank())
                     Text(card.subtitle, fontSize = if (art > 120.dp) 22.sp else 18.sp, color = pal.textDim, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 4.dp))
+                dev.frizz.tablet.nowplaying.NowPlayingExtras(card)
             }
         }
     }

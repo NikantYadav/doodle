@@ -137,6 +137,8 @@ fun AmbientScreen(
             }
         }
 
+        dev.frizz.tablet.ui.screens.LyricsOverlay(allowed = !converse && !alertShown, offsetMs = settings.lyricsOffsetMs)
+
         AnimatedVisibility(alertShown, enter = fadeIn(tween(350)), exit = fadeOut(tween(300))) {
             AlertOverlay(
                 title = if (state.reminder != null) "Reminder" else "Timer done",

@@ -63,6 +63,17 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- Only a key for Android's media-session list (see NowPlayingListenerService): it has no notification callbacks. -->
+        <service
+            android:name=".nowplaying.NowPlayingListenerService"
+            android:exported="true"
+            android:label="Frizz"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".service.BootReceiver"
             android:enabled="true"

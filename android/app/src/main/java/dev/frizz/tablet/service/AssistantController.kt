@@ -74,6 +74,8 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     private val gate = AudioGate()
     private val screens = ScreenManager(scope, hub, settings) { text -> sendText(text) }
     private val screenTools = ScreenTools(screens)
+    private val nowPlaying = dev.frizz.tablet.nowplaying.NowPlayingCoordinator(ctx, scope, settings)
+    private val lyricsTool = dev.frizz.tablet.lyrics.LyricsTool(nowPlaying)
     private val prefetcher = SessionPrefetcher(
         scope, now = { System.currentTimeMillis() }, fetch = { hub.getSession(null) },
         fingerprint = { settings.current.let { it.hubUrl.trim() + "|" + it.deviceKey.trim() + "|" + it.guestMode } },
@@ -83,7 +85,9 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
 
     @Volatile private var toolTargets: Map<String, String> = emptyMap()
     private val dispatcher = ToolDispatcher({ toolTargets }, { n, a ->
-        if (n in ScreenTools.NAMES) screenTools.execute(n, a) else deviceTools.execute(n, a)
+        if (n in ScreenTools.NAMES) screenTools.execute(n, a)
+        else if (n == dev.frizz.tablet.lyrics.LyricsTool.NAME) lyricsTool.execute(a)
+        else deviceTools.execute(n, a)
     }, ::hubTool)
 
     @Volatile private var stopRequestedForGood = false
@@ -131,6 +135,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         }
         startWake()
         UiBus.handler = screens
+        nowPlaying.start()
         val g0 = settings.current.guestMode
         AssistantState.update { it.copy(guest = g0) }
         if (settingsJob == null) settingsJob = scope.launch {
@@ -141,6 +146,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                     pendingText.clear()
                     prefetcher.discard()
                     screens.onGuestChanged(s.guestMode)
+                    nowPlaying.clearHubCard()
                 } else prefetcher.poke()      // hub URL / key may have changed: a cached session of another hub is never used
             }
         }
@@ -158,7 +164,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         sessionJob?.cancel()
         settingsJob?.cancel(); settingsJob = null
         duckJob?.cancel(); duckJob = null
-        prefetcher.shutdown(); screens.shutdown(); duck.shutdown(); gate.clear()
+        prefetcher.shutdown(); screens.shutdown(); nowPlaying.shutdown(); duck.shutdown(); gate.clear()
         if (UiBus.handler === screens) UiBus.handler = null
         healthJob?.cancel(); healthJob = null
         wake.stop(); mic.stop(); player.stop()
@@ -170,6 +176,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
 
     /** Called when the UI (re)appears or settings changed. */
     fun ensure(fromUi: Boolean, reload: Boolean) {
+        if (fromUi) nowPlaying.onUiResumed()
         if (sessionActive) return
         if (fromUi && !reload) wake.kick("app came to the foreground")   // reopens a dead/silenced listener right away
         if (reload || (fromUi && micBlocked) || !wake.isRunning) {
@@ -571,6 +578,8 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     }
 
     private fun showCard(card: UiCard) {
+        // The hub's now_playing card is only a placeholder: the media session decides what the screen shows.
+        if (card.type == "now_playing") { nowPlaying.onHubCard(card); return }
         AssistantState.update { it.copy(card = card) }
         cardJob?.cancel()
         val ttl = if (card.type == "now_playing") 15 * 60_000L else 2 * 60_000L

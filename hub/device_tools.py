@@ -5,60 +5,57 @@ execution side. Parameters use plain JSON Schema; they are converted for Gemini 
 """
 from __future__ import annotations
 
+_NONE = {"type": "object", "properties": {}}
+
+
+def _int(desc: str = "") -> dict:
+    return {"type": "integer", **({"description": desc} if desc else {})}
+
+
 DEVICE_TOOLS: list[dict] = [
     {
         "name": "set_timer",
-        "description": "Start a countdown timer on the tablet that rings when finished.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "seconds": {"type": "integer", "description": "Timer length in seconds."},
-                "label": {"type": "string", "description": "Optional name for the timer, e.g. 'pasta'."},
-            },
-            "required": ["seconds"],
-        },
+        "description": "Start a countdown timer that rings when finished.",
+        "parameters": {"type": "object", "properties": {"seconds": _int(), "label": {"type": "string"}}, "required": ["seconds"]},
     },
-    {
-        "name": "cancel_timer",
-        "description": "Cancel the currently running timer on the tablet.",
-        "parameters": {"type": "object", "properties": {}},
-    },
+    {"name": "cancel_timer", "description": "Cancel the running timer.", "parameters": _NONE},
     {
         "name": "set_volume",
-        "description": "Set the tablet's media/speaker volume (0-100). For Spotify volume use set_spotify_volume.",
-        "parameters": {
-            "type": "object",
-            "properties": {"level": {"type": "integer", "description": "Volume percent 0-100."}},
-            "required": ["level"],
-        },
+        "description": "Set tablet volume 0-100 (Spotify has its own).",
+        "parameters": {"type": "object", "properties": {"level": _int()}, "required": ["level"]},
     },
     {
         "name": "set_brightness",
-        "description": "Set the tablet screen brightness (0-100).",
-        "parameters": {
-            "type": "object",
-            "properties": {"level": {"type": "integer", "description": "Brightness percent 0-100."}},
-            "required": ["level"],
-        },
+        "description": "Set screen brightness 0-100.",
+        "parameters": {"type": "object", "properties": {"level": _int()}, "required": ["level"]},
     },
     {
         "name": "open_app",
-        "description": "Open an app installed on the tablet by its name (e.g. 'YouTube', 'Settings').",
-        "parameters": {
-            "type": "object",
-            "properties": {"name": {"type": "string", "description": "App name as the user says it."}},
-            "required": ["name"],
-        },
+        "description": "Open an installed app by name.",
+        "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
     },
     {
         "name": "stop_listening",
-        "description": "End the conversation and go back to sleep. Call when the user says goodbye, thanks, "
-        "stop, or otherwise clearly ends the conversation.",
-        "parameters": {"type": "object", "properties": {}},
+        "description": "End the conversation (goodbye, thanks, stop).",
+        "parameters": _NONE,
+    },
+    {"name": "get_device_status", "description": "Battery, charging and wifi status.", "parameters": _NONE},
+    {
+        "name": "open_url",
+        "description": "Open an https page in the in-app web view.",
+        "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "title": {"type": "string"}}, "required": ["url"]},
     },
     {
-        "name": "get_device_status",
-        "description": "Get tablet battery percentage, charging state and wifi status.",
-        "parameters": {"type": "object", "properties": {}},
+        "name": "media_control",
+        "description": "Control the on-screen video.",
+        "parameters": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["play", "pause", "stop", "forward", "back", "fullscreen"]},
+            "seconds": _int()}, "required": ["action"]},
+    },
+    {"name": "close_screen", "description": "Close the current screen and go home.", "parameters": _NONE},
+    {
+        "name": "set_guest_mode",
+        "description": "Guest mode on hides private data. Off is done in Settings.",
+        "parameters": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]},
     },
 ]

@@ -411,56 +411,54 @@ class Plugin(BasePlugin):
     tools = [
         _t(
             "play",
-            "Play music on Spotify. Give a search query (song, album, artist or playlist name) and the type, or an exact Spotify uri.",
+            "Play music by search query and type, or uri.",
             {
-                "query": {"type": "string", "description": "What to search for, e.g. 'Bohemian Rhapsody Queen'."},
-                "type": {"type": "string", "enum": ["track", "album", "artist", "playlist"], "description": "Default track."},
-                "uri": {"type": "string", "description": "Exact spotify: uri, if known."},
+                "query": {"type": "string"},
+                "type": {"type": "string", "enum": ["track", "album", "artist", "playlist"]},
+                "uri": {"type": "string"},
             },
         ),
         _t("pause", "Pause Spotify playback."),
         _t("resume", "Resume Spotify playback."),
-        _t("next", "Skip to the next Spotify track."),
-        _t("previous", "Go back to the previous Spotify track."),
+        _t("next", "Next Spotify track."),
+        _t("previous", "Previous Spotify track."),
         _t(
             "set_spotify_volume",
-            "Set the Spotify player volume (0-100).",
-            {"level": {"type": "integer", "description": "Volume percent 0-100."}},
+            "Set Spotify volume 0-100.",
+            {"level": {"type": "integer"}},
             ["level"],
         ),
-        _t("whats_playing", "Say what song is currently playing on Spotify."),
-        _t("like_current_song", "Save the currently playing song to the user's Liked Songs."),
-        _t("unlike_current_song", "Remove the currently playing song from the user's Liked Songs."),
-        _t("list_my_playlists", "List the user's Spotify playlists."),
+        _t("whats_playing", "What is playing on Spotify."),
+        _t("like_current_song", "Like the current song."),
+        _t("unlike_current_song", "Unlike the current song."),
+        _t("list_my_playlists", "List the user's playlists."),
         _t(
             "play_my_playlist",
-            "Play one of the user's own playlists by (approximate) name. Also handles 'liked songs'.",
+            "Play one of the user's playlists by approximate name (also 'liked songs').",
             {
-                "name": {"type": "string", "description": "Playlist name as the user said it."},
-                "shuffle": {"type": "boolean", "description": "Shuffle the playlist."},
+                "name": {"type": "string"},
+                "shuffle": {"type": "boolean"},
             },
             ["name"],
         ),
         _t(
             "add_current_to_playlist",
-            "Add the currently playing song to one of the user's playlists by name.",
-            {"name": {"type": "string", "description": "Playlist name."}},
+            "Add the current song to a playlist.",
+            {"name": {"type": "string"}},
             ["name"],
         ),
         _t(
             "recommend",
-            "Recommend songs based on the user's taste and a request (mood, genre, 'something like X'), then optionally "
-            "queue them, play them, or save them as a new playlist.",
+            "Recommend songs (mood, genre, 'like X'); optionally queue, play or save as a playlist.",
             {
-                "request": {"type": "string", "description": "What the user wants, e.g. 'upbeat songs for cooking'."},
-                "based_on_playlist": {"type": "string", "description": "Optional playlist name to use as the vibe seed."},
-                "count": {"type": "integer", "description": "How many songs (default 5, max 20)."},
+                "request": {"type": "string"},
+                "based_on_playlist": {"type": "string"},
+                "count": {"type": "integer", "description": "Default 5, max 20."},
                 "action": {
                     "type": "string",
                     "enum": ["queue", "play", "create_playlist", "just_tell"],
-                    "description": "What to do with the picks. Default just_tell.",
                 },
-                "playlist_name": {"type": "string", "description": "Name for the new playlist when action is create_playlist."},
+                "playlist_name": {"type": "string"},
             },
             ["request"],
         ),
@@ -468,9 +466,8 @@ class Plugin(BasePlugin):
 
     async def system_prompt_snippet(self, ctx):
         return (
-            "Music: use the Spotify tools. 'play' for a specific song/artist/album, 'play_my_playlist' for the user's own "
-            "playlists, 'recommend' for open-ended requests like 'something chill' or 'songs like this playlist'. "
-            "Do not ask which device; the hub finds the tablet."
+            "Music: play for a specific song/artist/album, play_my_playlist for own playlists, recommend for open requests "
+            "('something chill'). Never ask which device."
         )
 
     # ------------------------------------------------------------------ dispatch

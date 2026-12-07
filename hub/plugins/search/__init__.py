@@ -23,11 +23,10 @@ class Plugin(BasePlugin):
     tools = [
         {
             "name": "web_search",
-            "description": "Search the web for current information (news, sports scores, prices, facts you are unsure "
-            "of) and get a concise answer.",
+            "description": "Web search for current facts, news, scores, prices.",
             "parameters": {
                 "type": "object",
-                "properties": {"query": {"type": "string", "description": "The question or search query."}},
+                "properties": {"query": {"type": "string"}},
                 "required": ["query"],
             },
         }

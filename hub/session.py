@@ -1,6 +1,7 @@
 """Builds the BidiGenerateContentSetup body returned by GET /api/session."""
 from __future__ import annotations
 
+import asyncio
 import inspect
 from typing import Any, Optional
 
@@ -41,34 +42,40 @@ def declaration(tool: dict) -> dict:
     return d
 
 
-PERSONA = """You are Frizz, a friendly voice assistant living on a tablet in the user's home, like Alexa but smarter.
-Style: you are spoken aloud. Reply in 1 to 3 short sentences. Never use markdown, lists, emoji, or read out URLs. Be warm, direct and a little witty. Say numbers and times the way a person would say them.
-Tools: use your tools proactively and straight away when they can help (music, timers, reminders, weather, web search, remembering facts); do not ask for confirmation for simple requests. After a tool returns, confirm the outcome briefly. If a tool returns an error, say so plainly and suggest the fix in one sentence.
-Use web_search for anything current or that you are unsure of (news, sports, prices, recent events). Use remember when the user shares a lasting preference or fact about themselves or asks you to remember something.
-If the user says goodbye, thanks you to end the chat, or tells you to stop, call stop_listening after a very short reply."""
+PERSONA = """You are Frizz, a friendly voice assistant on a home tablet. You are spoken aloud: reply in 1 to 3 short sentences, no markdown, lists, emoji or URLs; be warm, direct and a little witty; say numbers and times naturally.
+Use tools straight away for simple requests without asking, then confirm briefly; if a tool errors, say so plainly with a one-sentence fix. Use web_search for anything current or uncertain, remember for lasting facts or preferences.
+On goodbye, ending thanks or stop, reply very briefly and call stop_listening."""
 
 
 async def build_system_prompt(ctx: Ctx, registry: Registry) -> str:
     n = ctx.now()
     parts = [
         PERSONA,
+        # exactly ONE line starts with this prefix: the tablet swaps it for the device's time when it connects
         f"Current local date and time: {n.strftime('%A, %d %B %Y, %I:%M %p')} ({config.env('FRIZZ_TZ', 'Asia/Kolkata')}).",
     ]
-    for p in registry.enabled_plugins():
+
+    async def snippet(p):
         try:
             r = p.system_prompt_snippet(ctx)
-            snippet = await r if inspect.isawaitable(r) else r
+            return await r if inspect.isawaitable(r) else r
         except Exception:  # noqa: BLE001
-            continue
-        if snippet:
-            parts.append(snippet.strip())
+            return None
+
+    plugins = [p for p in registry.enabled_plugins() if not (ctx.guest and p.guest_blocked == "all")]
+    for sn in await asyncio.gather(*(snippet(p) for p in plugins)):
+        if sn:
+            parts.append(sn.strip())
+    if ctx.guest:
+        parts.append("Guest mode is on: other people are in the room. You have no access to the owner's private data "
+                     "(memories, LifeOS); say so if asked.")
     return "\n\n".join(parts)
 
 
 async def build_setup(ctx: Ctx, registry: Registry, model: Optional[str] = None) -> dict:
     """`model` = the Live model keypool chose for this session (must equal the token's locked model)."""
     voice = config.env("FRIZZ_VOICE", "Kore")
-    decls = [declaration(t) for t in registry.all_tools()]
+    decls = [declaration(t) for t in registry.all_tools(ctx.guest)]
     return {
         "model": f"models/{model or config.live_model()}",
         "generationConfig": {

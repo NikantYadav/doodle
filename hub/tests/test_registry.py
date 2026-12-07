@@ -10,7 +10,7 @@ def fresh():
 
 def test_discovers_builtin_plugins_and_skips_template():
     r = fresh()
-    assert set(r.plugins) == {"spotify", "memory", "reminders", "search", "weather", "info"}
+    assert {"spotify", "memory", "reminders", "search", "weather", "info"} <= set(r.plugins)  # v2 adds more
     assert "template" not in r.plugins and not r.failed
 
 

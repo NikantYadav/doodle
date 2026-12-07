@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from typing import Optional
 
+import asyncio
+import time
+
 import config
 import gemini
 import keypool
@@ -97,32 +100,61 @@ async def health():
     }
 
 
+def is_guest(request: Request) -> bool:
+    return (request.headers.get("x-frizz-guest") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 @app.get("/api/session", dependencies=[Depends(require_key)])
 async def get_session(request: Request, lock: bool = Query(default=True), exclude: Optional[str] = Query(default=None)):
+    t_start = time.perf_counter()
     reg = get_registry()
-    ctx = make_ctx(base_url(request))
+    ctx = make_ctx(base_url(request), guest=is_guest(request))
     want_lock = lock and config.env("FRIZZ_LOCK_TOKEN", "1") != "0"
+    timing = keypool.start_timing()
+    setup_ms = [0.0]
+
+    async def build():
+        t = time.perf_counter()
+        try:
+            # everything in the setup except `model` is independent of the key/model chosen below
+            return await session_mod.build_setup(ctx, reg, None)
+        finally:
+            setup_ms[0] = (time.perf_counter() - t) * 1000
+
+    setup_task = asyncio.ensure_future(build())  # runs while the ledger is read and the token is minted
     try:
         # preferred Live model on the least-utilised usable key; next model only if no key can serve it
         tok, key_id, model = await keypool.run_models(
             lambda m: gemini.mint_token(m, lock=want_lock), config.live_models(), kind="session", exclude=exclude
         )
     except keypool.AllKeysExhausted as e:
+        setup_task.cancel()
         return JSONResponse({"error": str(e), "retry_after": e.retry_after}, status_code=503,
                             headers={"Retry-After": str(e.retry_after)})
     except Exception as e:  # noqa: BLE001  - GeminiError or a raw SDK error; never leak a key in the message
+        setup_task.cancel()
         return JSONResponse({"error": keypool.scrub(e)}, status_code=502)
-    await keypool.note_minted(key_id, model)
-    setup = await session_mod.build_setup(ctx, reg, model)  # setup.model == the model the token is locked to
-    return {
+    t_wait = time.perf_counter()
+    setup = await setup_task
+    setup["model"] = f"models/{model}"  # the setup always names the model that was actually minted (also on fallback)
+    now_ms = config.now_ms()
+    ns_s, exp_s = config.token_windows()
+    body = {
         "key_id": key_id,
         "model": model,
         "token": tok["name"],
         "ws_url": gemini.ws_url(tok["name"], tok["api_version"]),
         "setup": setup,
-        "tool_targets": reg.tool_targets(),
+        "tool_targets": reg.tool_targets(ctx.guest),
         "token_info": {"api_version": tok["api_version"], "locked": tok["locked"]},
+        "new_session_expires_at": tok.get("new_session_expires_at") or now_ms + int(ns_s * 1000),
+        "expires_at": tok.get("expires_at") or now_ms + int(exp_s * 1000),
     }
+    total = (time.perf_counter() - t_start) * 1000
+    book = timing["after_ms"] + (time.perf_counter() - t_wait) * 1000
+    st = (f"ledger;dur={timing['pick_ms']:.1f}, mint;dur={timing['fn_ms']:.1f}, setup;dur={setup_ms[0]:.1f}, "
+          f"bookkeeping;dur={book:.1f}, total;dur={total:.1f}")
+    return JSONResponse(body, headers={"Server-Timing": st})
 
 
 class KeyReport(BaseModel):
@@ -167,6 +199,8 @@ async def call_tool(name: str, request: Request, body: dict = Body(default={})):
     plugin = reg.owner_of(name)
     if plugin is None:
         return JSONResponse({"error": f"unknown tool '{name}'"}, status_code=404)
+    if is_guest(request) and plugin.blocks_in_guest(name):
+        return {"error": "Guest mode is on"}
     missing = plugin.missing_config()
     if missing:
         return {"error": f"plugin '{plugin.name}' is disabled; missing env: {', '.join(missing)}"}
@@ -174,7 +208,7 @@ async def call_tool(name: str, request: Request, body: dict = Body(default={})):
     if not isinstance(args, dict):
         args = {}
     try:
-        out = await plugin.call(name, args, make_ctx(base_url(request)))
+        out = await plugin.call(name, args, make_ctx(base_url(request), guest=is_guest(request)))
     except Exception as e:  # noqa: BLE001  - surfaced to the model so it can tell the user
         return {"error": str(e) or type(e).__name__}
     if isinstance(out, dict) and out.get("error") and "result" not in out:

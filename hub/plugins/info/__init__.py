@@ -14,13 +14,13 @@ class Plugin(BasePlugin):
     tools = [
         {
             "name": "get_time",
-            "description": "Get the current local date and time (or in another timezone).",
+            "description": "Current date and time, optionally in another timezone.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "timezone": {
                         "type": "string",
-                        "description": "Optional IANA timezone like 'America/New_York'. Defaults to the user's.",
+                        "description": "IANA zone; default the user's.",
                     }
                 },
             },

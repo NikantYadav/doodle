@@ -25,6 +25,12 @@ class BasePlugin:
     tools: list[dict] = []
     # Optional FastAPI APIRouter, mounted at /api/<name> (for OAuth callbacks etc.).
     router: Any = None
+    # Guest mode (X-Frizz-Guest: 1): "all" = the whole plugin is off (tools, prompt snippet, facts); or a set of tool names.
+    guest_blocked: Any = None
+
+    def blocks_in_guest(self, tool: str) -> bool:
+        gb = self.guest_blocked
+        return gb == "all" or (isinstance(gb, (set, frozenset, list, tuple)) and tool in gb)
 
     def missing_config(self) -> list[str]:
         return [e for e in self.required_env if not config.env(e)]
@@ -86,21 +92,23 @@ class Registry:
     def enabled_plugins(self) -> list[BasePlugin]:
         return [p for p in self.plugins.values() if not p.missing_config()]
 
-    def hub_tools(self) -> list[dict]:
+    def hub_tools(self, guest: bool = False) -> list[dict]:
         out = []
         for p in self.enabled_plugins():
             for t in p.tools:
+                if guest and p.blocks_in_guest(t["name"]):
+                    continue
                 out.append({**t, "target": "hub", "plugin": p.name})
         return out
 
     def device_tools(self) -> list[dict]:
         return [{**t, "target": "device"} for t in device_tools.DEVICE_TOOLS]
 
-    def all_tools(self) -> list[dict]:
-        return self.hub_tools() + self.device_tools()
+    def all_tools(self, guest: bool = False) -> list[dict]:
+        return self.hub_tools(guest) + self.device_tools()
 
-    def tool_targets(self) -> dict[str, str]:
-        return {t["name"]: t["target"] for t in self.all_tools()}
+    def tool_targets(self, guest: bool = False) -> dict[str, str]:
+        return {t["name"]: t["target"] for t in self.all_tools(guest)}
 
     def owner_of(self, tool: str) -> Optional[BasePlugin]:
         pn = self._tool_owner.get(tool)

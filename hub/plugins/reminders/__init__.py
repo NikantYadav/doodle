@@ -51,17 +51,16 @@ class Plugin(BasePlugin):
     tools = [
         {
             "name": "add_reminder",
-            "description": "Create a reminder that the tablet will announce at the right time. Use in_minutes for "
-            "relative requests ('in 20 minutes') and when for absolute times; compute 'when' from the current date/time.",
+            "description": "Create a reminder: in_minutes for relative times, when for absolute.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "text": {"type": "string", "description": "What to remind about, e.g. 'call mom'."},
+                    "text": {"type": "string"},
                     "when": {
                         "type": "string",
-                        "description": "ISO 8601 local datetime, e.g. 2026-12-06T18:30:00. Naive times are in the user's timezone.",
+                        "description": "ISO 8601 local datetime.",
                     },
-                    "in_minutes": {"type": "number", "description": "Minutes from now (alternative to 'when')."},
+                    "in_minutes": {"type": "number"},
                 },
                 "required": ["text"],
             },
@@ -73,12 +72,12 @@ class Plugin(BasePlugin):
         },
         {
             "name": "delete_reminder",
-            "description": "Delete an upcoming reminder by id or by describing its text.",
+            "description": "Delete a reminder by id or words from its text.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "id": {"type": "string", "description": "Reminder id from list_reminders."},
-                    "query": {"type": "string", "description": "Words from the reminder text."},
+                    "id": {"type": "string"},
+                    "query": {"type": "string"},
                 },
             },
         },

@@ -49,10 +49,10 @@ class Plugin(BasePlugin):
     tools = [
         {
             "name": "get_weather",
-            "description": "Get current weather and today/tomorrow forecast for a place (defaults to the user's home).",
+            "description": "Weather now and today's forecast for a place (default home).",
             "parameters": {
                 "type": "object",
-                "properties": {"location": {"type": "string", "description": "City name; omit for home."}},
+                "properties": {"location": {"type": "string"}},
             },
         }
     ]

@@ -16,6 +16,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+import httpx
+
 import config
 import util
 
@@ -45,6 +47,31 @@ class Store:
     async def get_many(self, keys: list[str]) -> list[Any]:
         """Values for `keys` in order (None when missing). Backends override this to batch."""
         return [await self.get(k) for k in keys]
+
+    async def take(self, key: str, default: Any = None) -> Any:
+        """Atomically read AND delete a key (Redis GETDEL): two concurrent callers never both get the value."""
+        raise NotImplementedError
+
+    async def batch(self, ops: list[tuple]) -> list:
+        """Run several operations in ONE round trip where the backend allows it (Upstash /pipeline).
+        ops: ("get", key) | ("set", key, value, ttl|None) | ("incr", key, ttl|None) | ("delete", key).
+        Returns one result per op (get -> value, incr -> new count, set/delete -> None). Not a transaction."""
+        out: list = []
+        for op in ops:
+            kind = op[0]
+            if kind == "get":
+                out.append(await self.get(op[1]))
+            elif kind == "set":
+                await self.set(op[1], op[2], op[3] if len(op) > 3 else None)
+                out.append(None)
+            elif kind == "incr":
+                out.append(await self.incr(op[1], op[2] if len(op) > 2 else None))
+            elif kind == "delete":
+                await self.delete(op[1])
+                out.append(None)
+            else:
+                raise ValueError(f"unknown batch op {kind!r}")
+        return out
 
 
 class FileStore(Store):
@@ -116,6 +143,18 @@ class FileStore(Store):
                 data[key]["exp"] = time.time() + ttl
                 self._save(data)
 
+    async def take(self, key, default=None):
+        with self._lock:
+            data = self._load()
+            ent = data.pop(key, None)
+            if ent is None:
+                return default
+            self._save(data)
+        exp = ent.get("exp")
+        if exp is not None and exp < time.time():
+            return default
+        return ent.get("v", default)
+
     async def get_many(self, keys):
         with self._lock:
             data = self._load()
@@ -137,13 +176,19 @@ class UpstashStore(Store):
         self.url = url.rstrip("/")
         self.token = token
 
+    async def _post(self, url: str, payload) -> httpx.Response:
+        """POST with ONE retry when a kept-alive connection turned out to be dead (nothing was processed then)."""
+        for attempt in (0, 1):
+            try:
+                async with util.http_client() as c:
+                    return await c.post(url, headers={"Authorization": f"Bearer {self.token}"}, json=payload)
+            except (httpx.RemoteProtocolError, httpx.ConnectError, httpx.WriteError, httpx.ReadError):
+                if attempt:
+                    raise
+        raise RuntimeError("unreachable")
+
     async def _cmd(self, *args) -> Any:
-        async with util.http_client() as c:
-            r = await c.post(
-                self.url,
-                headers={"Authorization": f"Bearer {self.token}"},
-                json=list(args),
-            )
+        r = await self._post(self.url, list(args))
         try:
             body = r.json()
         except Exception:
@@ -154,12 +199,7 @@ class UpstashStore(Store):
 
     async def _pipeline(self, commands: list[list]) -> list:
         """POST <url>/pipeline: several commands in one round trip. Returns the list of results."""
-        async with util.http_client() as c:
-            r = await c.post(
-                self.url + "/pipeline",
-                headers={"Authorization": f"Bearer {self.token}"},
-                json=commands,
-            )
+        r = await self._post(self.url + "/pipeline", commands)
         try:
             body = r.json()
         except Exception:
@@ -205,6 +245,43 @@ class UpstashStore(Store):
 
     async def expire(self, key, ttl):
         await self._cmd("EXPIRE", PREFIX + key, int(ttl))
+
+    async def take(self, key, default=None):
+        return self._decode(await self._cmd("GETDEL", PREFIX + key), default)
+
+    async def batch(self, ops):
+        cmds: list[list] = []
+        slots: list[int] = []  # index of each op's FIRST command in the pipeline
+        for op in ops:
+            slots.append(len(cmds))
+            k = op[0]
+            if k == "get":
+                cmds.append(["GET", PREFIX + op[1]])
+            elif k == "set":
+                c = ["SET", PREFIX + op[1], json.dumps(op[2], ensure_ascii=False)]
+                if len(op) > 3 and op[3]:
+                    c += ["EX", int(op[3])]
+                cmds.append(c)
+            elif k == "incr":
+                cmds.append(["INCR", PREFIX + op[1]])
+                if len(op) > 2 and op[2]:
+                    cmds.append(["EXPIRE", PREFIX + op[1], int(op[2])])
+            elif k == "delete":
+                cmds.append(["DEL", PREFIX + op[1]])
+            else:
+                raise ValueError(f"unknown batch op {k!r}")
+        if not cmds:
+            return []
+        res = await self._pipeline(cmds)
+        out = []
+        for op, i in zip(ops, slots):
+            if op[0] == "get":
+                out.append(self._decode(res[i]))
+            elif op[0] == "incr":
+                out.append(int(res[i]))
+            else:
+                out.append(None)
+        return out
 
     async def get_many(self, keys):
         if not keys:

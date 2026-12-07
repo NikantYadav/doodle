@@ -53,6 +53,12 @@ DEFAULT_TEXT_MODELS = (
     "gemini-3.6-flash",
     "gemini-3-flash-preview",  # the API lists "3 Flash" under this ID
 )
+DEFAULT_APP_MODELS = (  # generated apps (build_app): strongest first; each build is ONE call (+ at most one repair)
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+)
 DEFAULT_LIVE_MODELS = (
     "gemini-4-live",
     "gemini-3.8-live",
@@ -109,3 +115,30 @@ def live_model() -> str:
 def text_model() -> str:
     """The preferred (first) text model. The model actually used is chosen per call by keypool."""
     return text_models()[0]
+
+
+def app_models() -> list[str]:
+    return _model_list("GEMINI_APP_MODELS", "GEMINI_APP_MODEL", DEFAULT_APP_MODELS)
+
+
+# --------------------------------------------------------------------------- ephemeral token windows
+# Gemini API reference (create auth token): expireTime and newSessionExpireTime must each be LESS THAN 20 HOURS in the
+# future (defaults: 30 min and 60 s). The tablet holds one unused token, so the new-session window is hours, and
+# expire_time = new_session window + the longest session we allow to start at the very end of it.
+MAX_TOKEN_MIN = 20 * 60 - 5  # stay clear of the 20 h limit
+
+
+def _int_env(name: str, default: int, lo: int, hi: int) -> int:
+    try:
+        v = int(float(env(name, str(default)) or default))
+    except ValueError:
+        v = default
+    return max(lo, min(hi, v))
+
+
+def token_windows() -> tuple[int, int]:
+    """(new_session_window_s, expire_s) for ephemeral Live tokens (FRIZZ_TOKEN_NEW_SESSION_MIN default 240,
+    FRIZZ_TOKEN_SESSION_MIN default 30), both below Google's 20 h maximum."""
+    session = _int_env("FRIZZ_TOKEN_SESSION_MIN", 30, 5, 180)
+    new_session = _int_env("FRIZZ_TOKEN_NEW_SESSION_MIN", 240, 1, MAX_TOKEN_MIN - session)
+    return new_session * 60, (new_session + session) * 60

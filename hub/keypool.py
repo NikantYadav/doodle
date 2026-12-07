@@ -28,8 +28,10 @@ each one was created in a different project.
 """
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import hashlib
+import time
 import logging
 import math
 import re
@@ -61,6 +63,18 @@ MINT_TTL_S = 35 * 60  # a minted token lives ~30 min
 log = logging.getLogger("frizz.keypool")
 
 _CURRENT_KEY: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("frizz_gemini_key", default=None)
+
+
+_TIMING: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("frizz_keypool_timing", default=None)
+
+
+def start_timing() -> dict:
+    """Begin collecting timings for the current request (used for the Server-Timing header). The returned dict gets
+    `pick_ms` = reading the ledger and choosing a key, `fn_ms` = the Gemini call itself, `after_ms` = the bookkeeping
+    writes that follow a successful call."""
+    d = {"fn_ms": 0.0, "pick_ms": 0.0, "after_ms": 0.0}
+    _TIMING.set(d)
+    return d
 
 
 class AllKeysExhausted(RuntimeError):
@@ -373,8 +387,13 @@ async def _load(now: datetime, scopes: list) -> tuple[dict, dict]:
         if isinstance(u, dict) and float(u.get("until") or 0) > ts:
             unavail[m] = int(math.ceil(float(u["until"]) - ts))
     out: dict = {}
+    table = model_limits_table()
     for model, kind in scopes:
         lim = limits_for(model)
+        if kind == "session" and model and model not in table:
+            # Minting an ephemeral token is not a model request: a Live model without its own entry must not inherit
+            # the default rpm/rpd (that would let unused prefetched tokens eat a request budget). Sessions/day stays.
+            lim["rpm"] = lim["rpd"] = 0
         rows: list[KeyStatus] = []
         for i in ids:
             state = vals.get(_mk(i, "state"))
@@ -468,16 +487,9 @@ async def mark_model_unavailable(model: str, message: str = "", now: Optional[da
                 model, scrub(message)[:200])
 
 
-async def pick(kind: str = "text", exclude: Optional[str] = None, skip: Optional[set] = None,
-               now: Optional[datetime] = None, model: Optional[str] = None) -> tuple[str, str]:
-    """Choose the best usable key for `model` -> (key_id, raw_key). Reserves one request in that model's counters.
-
-    Lowest utilisation (max of minute% / day%, plus sessions% for session mints) wins; ties go to the least
-    recently used. `exclude` is a soft preference (the key is used if nothing else is usable); `skip` is hard.
-    `model=None` is the legacy key-wide scope (GEMINI_KEY_LIMITS).
-    """
-    now = now or _now()
-    skip = skip or set()
+async def _choose(kind: str, exclude: Optional[str], skip: set, now: datetime, model: Optional[str]):
+    """Select the best usable key for `model` (one batched ledger read). Returns (status, write_ops): the ops that
+    reserve one request in that model's counters; the caller runs them (possibly while the Gemini call is in flight)."""
     snaps, unavail = await _load(now, [(model, kind)])
     sts = snaps[(model, kind)]
     if model in unavail:
@@ -488,21 +500,44 @@ async def pick(kind: str = "text", exclude: Optional[str] = None, skip: Optional
     if not pool:
         raise exhausted_error([s for s in sts if s.id not in skip] or sts)
     best = min(pool, key=lambda s: (s.utilisation, s.last_used))
-    store = store_mod.get_store()
     minute = int(now.timestamp() // 60)
-    await store.incr(_mk(best.id, f"m:{minute}", model), ttl=120)
-    await store.incr(_mk(best.id, f"d:{pacific_day(now)}", model), ttl=2 * 86400)
     state = dict(best.mstate if model else best.state)
     state["last_used"] = now.timestamp()
-    await _put_state(best.id, state, model)
+    ops = [("incr", _mk(best.id, f"m:{minute}", model), 120),
+           ("incr", _mk(best.id, f"d:{pacific_day(now)}", model), 2 * 86400),
+           ("set", _mk(best.id, "state", model), state, 14 * 86400)]
+    return best, ops
+
+
+async def pick(kind: str = "text", exclude: Optional[str] = None, skip: Optional[set] = None,
+               now: Optional[datetime] = None, model: Optional[str] = None) -> tuple[str, str]:
+    """Choose the best usable key for `model` -> (key_id, raw_key). Reserves one request in that model's counters.
+
+    Lowest utilisation (max of minute% / day%, plus sessions% for session mints) wins; ties go to the least
+    recently used. `exclude` is a soft preference (the key is used if nothing else is usable); `skip` is hard.
+    `model=None` is the legacy key-wide scope (GEMINI_KEY_LIMITS).
+    """
+    best, ops = await _choose(kind, exclude, skip or set(), now or _now(), model)
+    await store_mod.get_store().batch(ops)
     return best.id, key_map()[best.id]
 
 
 async def record_success(id_: str, kind: str = "text", now: Optional[datetime] = None,
-                         model: Optional[str] = None) -> None:
+                         model: Optional[str] = None, prior: Optional[KeyStatus] = None,
+                         extra_ops: Optional[list] = None) -> None:
+    """Book a successful call. `prior` = the ledger row `pick` chose from: when it shows no errors / cooldowns the
+    state records need no reset and everything goes out as ONE batched write (plus `extra_ops`)."""
     now = now or _now()
+    ops: list = list(extra_ops or [])
     if kind == "session":
-        await store_mod.get_store().incr(_mk(id_, f"s:{pacific_day(now)}", model), ttl=2 * 86400)
+        ops.append(("incr", _mk(id_, f"s:{pacific_day(now)}", model), 2 * 86400))
+    clean = prior is not None and not any(
+        (st.get("consecutive_errors") or st.get("cooldown_until") or st.get("invalid"))
+        for st in (prior.state, prior.mstate))
+    if ops:
+        await store_mod.get_store().batch(ops)
+    if clean:
+        return
     if model:
         ms = await _get_state(id_, model)
         if ms.get("consecutive_errors") or ms.get("cooldown_until"):
@@ -549,16 +584,27 @@ async def record_error(id_: str, info: ErrorInfo, message: str, now: Optional[da
 # ----------------------------------------------------------------------------- calling Gemini
 async def _attempt(fn: Callable[[], Awaitable[Any]], *, kind: str, exclude: Optional[str], model: Optional[str],
                    strict: bool) -> tuple[Any, str]:
-    """Run `fn` on the best key for `model`, failing over to the next key (at most once per configured key)."""
+    """Run `fn` on the best key for `model`, failing over to the next key (at most once per configured key).
+
+    Latency: the ledger is read once (1 round trip), the counter reservation is written WHILE `fn` runs, and the
+    success bookkeeping (session counter + minted-model note) is a single batched write."""
     tried: set[str] = set()
     last: Optional[BaseException] = None
+    timing = _TIMING.get()
     for _ in range(len(configured_keys())):
-        kid, raw = await pick(kind, exclude, tried, model=model)  # AllKeysExhausted says when the next key is usable
+        t_pick = time.perf_counter()
+        best, ops = await _choose(kind, exclude, tried, _now(), model)  # AllKeysExhausted says when the next key is usable
+        if timing is not None:
+            timing["pick_ms"] += (time.perf_counter() - t_pick) * 1000
+        kid, raw = best.id, key_map()[best.id]
         tried.add(kid)
+        reserve = asyncio.ensure_future(store_mod.get_store().batch(ops))
         tok = _CURRENT_KEY.set(raw)
+        t0 = time.perf_counter()
         try:
             result = await fn()
         except Exception as e:  # noqa: BLE001
+            await _settle(reserve)
             info = classify(e)
             if info.kind == KIND_MODEL and names_model(e, model):
                 await mark_model_unavailable(model, str(e))  # not the key's fault: no point trying other keys
@@ -570,13 +616,30 @@ async def _attempt(fn: Callable[[], Awaitable[Any]], *, kind: str, exclude: Opti
             raise
         finally:
             _CURRENT_KEY.reset(tok)
-        await record_success(kid, kind, model=model)
+            if timing is not None:
+                timing["fn_ms"] += (time.perf_counter() - t0) * 1000
+        t_after = time.perf_counter()
+        await _settle(reserve)
+        extra = []
+        if kind == "session" and model:
+            extra.append(("set", _mint_key(kid), {"model": model, "at": _now().timestamp()}, mint_ttl()))
+        await record_success(kid, kind, model=model, prior=best, extra_ops=extra)
+        if timing is not None:
+            timing["after_ms"] += (time.perf_counter() - t_after) * 1000
         return result, kid
     assert last is not None
     sts = await snapshot(kind, model=model)
     if strict or not any(s.usable for s in sts):  # every key just failed: say when one is usable again
         raise exhausted_error(sts) from last
     raise last
+
+
+async def _settle(task: "asyncio.Future") -> None:
+    """The counter reservation is advisory bookkeeping: a failed write must not turn a successful call into an error."""
+    try:
+        await task
+    except Exception as e:  # noqa: BLE001
+        log.warning("ledger write failed: %s", scrub(f"{type(e).__name__}: {e}")[:200])
 
 
 async def run(fn: Callable[[], Awaitable[Any]], *, kind: str = "text", exclude: Optional[str] = None,
@@ -621,15 +684,20 @@ async def call(fn: Callable[[], Awaitable[Any]], *, kind: str = "text", exclude:
 
 
 # ----------------------------------------------------------------------------- minted-model record
+def mint_ttl() -> int:
+    """How long the minted-model note is kept: as long as the token can still be used (prefetched tokens live hours)."""
+    return max(MINT_TTL_S, config.token_windows()[1] + 300)
+
+
 async def note_minted(id_: Optional[str], model: str) -> None:
-    """Remember which Live model a key just minted a token for (~35 min), so the tablet need not send `model`."""
+    """Remember which Live model a key just minted a token for, so the tablet need not send `model`."""
     if id_:
-        await store_mod.get_store().set(_mint_key(id_), {"model": model, "at": _now().timestamp()}, ttl=MINT_TTL_S)
+        await store_mod.get_store().set(_mint_key(id_), {"model": model, "at": _now().timestamp()}, ttl=mint_ttl())
 
 
 async def minted_model(id_: str) -> Optional[str]:
     rec = await store_mod.get_store().get(_mint_key(id_))
-    if isinstance(rec, dict) and rec.get("model") and _now().timestamp() - float(rec.get("at") or 0) <= MINT_TTL_S:
+    if isinstance(rec, dict) and rec.get("model") and _now().timestamp() - float(rec.get("at") or 0) <= mint_ttl():
         return str(rec["model"])
     return None
 

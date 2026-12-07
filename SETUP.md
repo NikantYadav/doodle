@@ -151,6 +151,54 @@ vercel
 
 ---
 
+## Part 7 (optional): YouTube, articles and LifeOS
+
+Each feature switches itself on when its setting exists and stays off (cleanly, no errors) when it does not. Put the
+settings in `hub/.env` for your PC, and in **Vercel -> your project -> Settings -> Environment Variables** for the
+online hub (then redeploy once).
+
+### YouTube videos ("play a video about ...")
+
+1. Open https://console.cloud.google.com/ and create a project (or pick one). It is free.
+2. Menu -> **APIs & Services -> Library**, search for **YouTube Data API v3**, click it, then **Enable**.
+3. **APIs & Services -> Credentials -> Create credentials -> API key**. Copy the key.
+4. Optional but sensible: click the key -> **API restrictions -> Restrict key -> YouTube Data API v3**.
+5. Add `YOUTUBE_API_KEY=your-key` (and, if you like, `YOUTUBE_REGION=IN` or your country code).
+
+The free quota is plenty for home use. The hub caches results and stops searching for the day if Google says the quota is
+used up. Only videos that the owner allows to be embedded are played.
+
+### Articles ("read me something good")
+
+Add `SUBSTACK_FEEDS` with the newsletters you like, separated by commas. Each entry can be just the Substack name
+(`astralcodexten`), a custom domain (`noahpinion.blog`) or the full feed address (`https://example.substack.com/feed`).
+You can then say "find me an article about sleep" or "open the best post from Noahpinion". Frizz only offers pages it has
+really fetched, prefers ones that are free to read, and never bypasses a paywall: if a post is cut off it tells you and
+gives the link. Without `SUBSTACK_FEEDS` it can still find articles through Google Search (needs your Gemini key).
+
+### LifeOS (read only)
+
+If you run your own LifeOS server, add these three settings and Frizz can read you today's plan, tasks, habits and so on:
+
+```
+LIFEOS_URL=https://your-lifeos.example.com
+LIFEOS_EMAIL=you@example.com
+LIFEOS_PASSWORD=your-password
+```
+
+Frizz can only **read** (it never changes anything), keeps people and private health entries out of what it says, and
+turns the tool off while guest mode is on. On Vercel, mark `LIFEOS_PASSWORD` as **Sensitive**.
+
+### Tokens fetched ahead of time (advanced, normally leave alone)
+
+`FRIZZ_TOKEN_NEW_SESSION_MIN` (default 240) is how long a fetched voice token can still start a session, and
+`FRIZZ_TOKEN_SESSION_MIN` (default 30) is how long one conversation may run. Google allows at most just under 20 hours.
+
+### Apps Frizz builds for you
+
+"Make me a pomodoro timer" or "build a game" works with just your Gemini key. Building takes up to about a minute. To
+change the models used, set `GEMINI_APP_MODELS` (see `hub/.env.example`).
+
 ## Optional: use several Gemini keys (more headroom, automatic failover)
 
 If you hit the free limits, the hub can rotate between several keys: it spreads the load and, when one key is rate limited,
@@ -207,6 +255,8 @@ It always tries the first model on all your keys before using the next one. To c
 | Spotify says no device | Open Spotify on the tablet and play anything once. |
 | "401 Unauthorized" | The device key on the tablet doesn't match the hub's `FRIZZ_DEVICE_KEY`. |
 | Rate limit / quota error | The free Gemini limit was hit. Wait a bit, add billing in AI Studio, or add more keys (each in its own project, see "Optional: use several Gemini keys"). |
+| YouTube says "not set up" or nothing plays | `YOUTUBE_API_KEY` is missing, the API is not enabled for that project, or today's quota is used up (it resets at midnight Pacific time). |
+| LifeOS says it is locked or unavailable | The hub backs off for a few hours after a failed or locked login. Check `LIFEOS_*`, then redeploy to retry sooner. |
 | "All Gemini keys are rate limited; next available in N s" | Every key is cooling down or at its limit. Wait N seconds, or add another key. `GET /api/keys` shows why each key is unavailable. |
 
 **Never share your `.env` file or keys.** If one leaks, delete it and make a new one.

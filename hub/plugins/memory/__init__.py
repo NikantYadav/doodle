@@ -18,32 +18,32 @@ async def _facts(ctx) -> list[dict]:
 class Plugin(BasePlugin):
     name = "memory"
     description = "Long-term memory of facts about the user."
+    guest_blocked = "all"
     tools = [
         {
             "name": "remember",
-            "description": "Save a lasting fact or preference about the user or their household "
-            "(e.g. 'user is vegetarian', 'wife's birthday is 3 March'). Write it as a short third-person statement.",
+            "description": "Save a lasting fact or preference about the user, as a short third-person statement.",
             "parameters": {
                 "type": "object",
-                "properties": {"fact": {"type": "string", "description": "The fact to remember."}},
+                "properties": {"fact": {"type": "string"}},
                 "required": ["fact"],
             },
         },
         {
             "name": "forget",
-            "description": "Delete remembered facts that match a description.",
+            "description": "Delete remembered facts matching a description.",
             "parameters": {
                 "type": "object",
-                "properties": {"query": {"type": "string", "description": "What to forget, in the user's words."}},
+                "properties": {"query": {"type": "string"}},
                 "required": ["query"],
             },
         },
         {
             "name": "recall",
-            "description": "Look up what you remember about a topic (facts are also always in your instructions).",
+            "description": "Look up remembered facts (they are also in your instructions).",
             "parameters": {
                 "type": "object",
-                "properties": {"topic": {"type": "string", "description": "Topic to search; empty lists everything."}},
+                "properties": {"topic": {"type": "string", "description": "Empty = all."}},
             },
         },
     ]
@@ -87,6 +87,6 @@ class Plugin(BasePlugin):
     async def system_prompt_snippet(self, ctx):
         facts = await _facts(ctx)
         if not facts:
-            return "You have no stored memories yet. Use remember when the user shares something worth keeping."
+            return "No memories stored yet."
         lines = "\n".join(f"- {f['text']}" for f in facts)
-        return f"Things you remember about the user (use naturally, don't recite):\n{lines}"
+        return f"You remember (use naturally, don't recite):\n{lines}"

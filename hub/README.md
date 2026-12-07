@@ -3,8 +3,9 @@
 FastAPI service that sits between the Frizz tablet app and Gemini. It
 
 * mints **ephemeral Gemini Live tokens** and returns the full Live `setup` (`GET /api/session`);
-* executes **hub tools** for the model (`POST /api/tools/{name}`): Spotify, memory, reminders, web search, weather, time;
-* serves due **reminders** to the tablet (`GET /api/events`).
+* executes **hub tools** for the model (`POST /api/tools/{name}`): Spotify, memory, reminders, web search, weather, time,
+  YouTube, articles, on-screen panels, generated apps and a read-only LifeOS view;
+* serves due **reminders** to the tablet (`GET /api/events`), plus panels (`/api/panels`) and generated apps (`/api/apps`).
 
 The interface with the tablet is defined in `../CONTRACT.md`. All requests need header `X-Frizz-Key: <FRIZZ_DEVICE_KEY>`
 (only the Spotify browser routes also accept `?key=`). With `FRIZZ_DEVICE_KEY` unset every route fails closed (503).
@@ -14,14 +15,16 @@ The interface with the tablet is defined in `../CONTRACT.md`. All requests need 
 ```
 api/index.py        Vercel entrypoint (exposes `app`)
 app.py              routes: /api/health /api/session /api/keys /api/keys/report /api/tools/{name} /api/events (+ plugin routers)
+safefetch.py        SSRF-safe https fetcher (every redirect hop re-resolved, size/time caps) used by articles
 registry.py         BasePlugin + auto-discovery of plugins/*
 keypool.py          Gemini key pool: usage ledger, selection, cooldowns, failover (GEMINI_API_KEYS)
 session.py          system prompt + Live `setup` builder (JSON Schema -> Gemini schema)
 gemini.py           ephemeral token minting, text/JSON generation, Google Search grounding
 device_tools.py     declarations of tablet-side tools (target "device")
 store.py            KV: Upstash Redis REST, else .data/store.json (or /tmp on Vercel)
-plugins/            spotify  memory  reminders  search  weather  info  _template
+plugins/            spotify  memory  reminders  search  weather  info  youtube  articles  panels  apps  lifeos  _template
 scripts/live_test.py  talk to Gemini Live from your PC, tools routed to the hub
+scripts/profile_session.py  offline /api/session profile (fake Upstash + Gemini, counts round trips, no real calls)
 tests/              pytest suite (external HTTP mocked)
 ```
 
@@ -183,4 +186,65 @@ Device tools (executed on the tablet) are declared in `device_tools.py`.
 | search | web_search (needs `GEMINI_API_KEY` or `GEMINI_API_KEYS`) |
 | weather | get_weather (Open-Meteo, no key) |
 | info | get_time |
-| device (tablet) | set_timer, cancel_timer, set_volume, set_brightness, open_app, stop_listening, get_device_status |
+| youtube | youtube_play (YouTube Data API v3, needs `YOUTUBE_API_KEY`; embeddable videos only) |
+| articles | find_articles, open_article (needs `SUBSTACK_FEEDS` and/or a Gemini key for search grounding) |
+| panels | show_panel, manage_panels; `GET /api/panels`, `POST /api/panels/{id}/check` |
+| apps | build_app, edit_app, manage_apps; `GET/POST /api/apps`, `GET/PUT /api/apps/{id}[/state]`, `POST /api/apps/{id}/error` |
+| lifeos | lifeos_read (READ ONLY; needs `LIFEOS_URL`, `LIFEOS_EMAIL`, `LIFEOS_PASSWORD`) |
+| device (tablet) | set_timer, cancel_timer, set_volume, set_brightness, open_app, stop_listening, get_device_status, open_url, media_control, close_screen, set_guest_mode |
+
+Tool declarations are sent with every session start, so they are kept short: `tests/test_tool_budget.py` fails if the
+Live `setup` with everything enabled grows beyond 12 KB (currently about 12.0 KB with 42 tools; it was 9.6 KB with 29).
+
+### Guest mode
+
+The tablet sends `X-Frizz-Guest: 1` while guest mode is on. The hub then hides and refuses private tools
+(`memory`, `lifeos`, `manage_panels`, `manage_apps`, and anything a plugin marks via `guest_blocked`) and adds a note to the
+system prompt. Generated apps made in guest mode are stored separately and expire after one hour.
+
+### LifeOS (read only)
+
+`lifeos_read(section)` with `today|week|tasks|habits|goals|health|money|family|appointments`. The hub only ever sends
+`POST /api/login` and `GET /api/state` to your LifeOS server (a test asserts nothing else can be sent). The login cookie is
+cached in the store, re-login happens once on a 401, and `locked`/`error` replies back off for hours. People, approaches
+and sexual-health entries are filtered out of every summary. The tool is blocked in guest mode.
+
+### Articles
+
+`find_articles(topic?, publication?, open_best?)` and `open_article(ref)`. Candidates come only from the feeds in
+`SUBSTACK_FEEDS` and from real Google Search grounding sources; every candidate is fetched and checked before being offered,
+freely readable posts are preferred, and a small reading history avoids repeats. At most one text-model call per request.
+All fetching goes through `safefetch.py` (https only, every hop resolved and checked against private/loopback/link-local
+ranges, size and time caps). Article text is untrusted and the tool result says so. Paywalls are never bypassed: a truncated
+article is reported as truncated together with its URL.
+
+### YouTube quota
+
+`search.list` has its own 100 calls/day bucket, so results are cached and the hub counts its own searches
+(`YOUTUBE_SEARCH_DAILY`, default 90). On `quotaExceeded` YouTube is switched off until Pacific midnight.
+`videos.list` (embeddable + syndicated check) costs 1 unit from the 10,000/day pool. No scraping.
+
+### Generated apps
+
+`build_app` makes one call per build through the key pool (`GEMINI_APP_MODELS`), plus at most one automatic repair when the
+validator rejects the output, all within `FRIZZ_APP_BUDGET_S` (default 50 s, clamped 15 to 56). A lock with stale-lock
+recovery stops two builds at once. The document must be one self-contained HTML file with no network, no external
+resources, and only the `window.frizz` bridge (`save/load/say/close/theme`). A failed edit keeps the working version; the
+tablet reports JavaScript errors to `POST /api/apps/{id}/error` and gets at most one auto-repair per version.
+Limits: HTML 300 KB, saved state 64 KB.
+
+## Session latency and prefetch
+
+`GET /api/session` reports a `Server-Timing` header (`ledger`, `mint`, `setup`, `bookkeeping`, `total`), so the tablet can
+log where time goes. What changed: one shared keep-alive HTTP client per event loop (was a new TLS handshake per call),
+Upstash writes pipelined into one `/pipeline` round trip, the setup is built concurrently with the token mint, the token is
+minted by plain REST (no `google-genai` import on this path; `GEMINI_MINT_VIA=sdk` switches back), and the setup uses the
+model that was actually minted, also when the first choice fell back. Offline profile with `.venv/bin/python
+scripts/profile_session.py`: Upstash round trips per call 9 to 4, about 1050 ms to 480 ms of hub overhead (excluding the
+Google mint itself).
+
+Prefetch: the response contains `new_session_expires_at` (latest time a NEW session may be opened with this token) and
+`expires_at` (when an open session is cut off), both in epoch milliseconds. Defaults are 240 min and 30 min, so the tablet
+can fetch a token ahead of time. Verified with real tokens: Google accepts windows up to just below 20 h (the documented
+maximum), a token minted with 240/270 min windows was still accepted for a session opened 15 minutes after minting
+(`setupComplete` received), and unused mints are counted only against the Live model, never against text-model rpm/rpd.

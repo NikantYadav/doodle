@@ -130,7 +130,7 @@ unlimited. `models[].active` marks the model that would be picked right now for 
 - `{"type":"article","title","subtitle","image","url":"https://...","text":"plain text paragraphs separated by \n\n"}`:
   open the native reader; `text` may be empty, then offer/open `url` in the web view.
 - `{"type":"panel","panel":<Panel>}`: show a generated screen.
-- `{"type":"proposal","proposal_id":"...","title":"...","items":["human readable change", ...]}`: LifeOS confirm card.
+- `{"type":"app", ...}`: a generated app, see "Generated apps".
 Unknown types fall back to a text card.
 
 ## Panel (Frizz-generated UI): data only, fixed depth, rendered natively. No HTML, no scripts.
@@ -154,19 +154,35 @@ Checklist ticks are sent with `POST /api/panels/{id}/check {"section":0,"item":1
   `{"ok":false,"error":"Turn guest mode off in Settings"}`.
 
 ## Hub media tools
-- `youtube_play(query)` → `video` card. `find_articles(query?, publication?)` → `list` card. `open_article(url_or_title)` → `article` card.
+- `youtube_play(query)` → `video` card.
+- `find_articles(topic?, publication?, open_best=false)`: the user names a TOPIC or mood, not a title ("find a good article on X",
+  "recommend me something to read"). Ranks real candidates for quality and fit. With `open_best` it returns the `article` card of
+  the best readable one plus the runners-up in the result; otherwise a `list` card with a one-line reason for each.
+  With no topic it recommends from remembered interests and reading history, and avoids repeats.
+- `open_article(ref)`: url, or "2"/a title from the last results → `article` card.
 
-## LifeOS
-LifeOS rule: AI only PROPOSES. Nothing is written until the user explicitly accepts.
-- `lifeos_read(section)`: today|week|tasks|habits|goals|health|money|family|appointments. Trimmed, speakable result.
-- `lifeos_propose(request)` → `{"result":{"proposal_id","changes":[...],"reply"}, "ui": proposal card}`. Writes nothing.
-- `lifeos_apply(proposal_id)`: applies a stored proposal (single use, 10 min TTL).
-Tablet gate: it forwards `lifeos_apply` ONLY if a user utterance was transcribed after that proposal card appeared, or the user
-tapped Accept (then it calls the tool itself). Otherwise it answers `{"error":"Ask the user to confirm first"}`. Reject drops the card.
-Guest mode: every request carries `X-Frizz-Guest: 1`. The hub then omits lifeos_* and memory tools/facts from the session, refuses
-those tools with `{"error":"Guest mode is on"}`, and returns no pinned panels. Toggling it discards the prefetched session.
+## LifeOS: READ ONLY (user decision, replaces the earlier proposal design)
+- The only LifeOS tool is `lifeos_read(section)`: today|week|tasks|habits|goals|health|money|family|appointments.
+- The hub only ever calls `POST /api/login` and `GET /api/state` on LifeOS. No propose/apply tools, no proposal card, no gate.
+  If asked to change LifeOS, Frizz says it can only read it and to use the LifeOS app.
+- Guest mode: every request carries `X-Frizz-Guest: 1`. The hub then omits lifeos_read and memory tools/facts from the session,
+  refuses those tools with `{"error":"Guest mode is on"}`, and returns no pinned panels or saved apps. Toggling it discards the
+  prefetched session.
 
-### lifeos-backend: POST /api/chat/apply (cookie-gated like the rest)
-Body `{"proposedDiffs":[ProposedDiff], "rev": <rev the proposal was based on, optional>}`. Re-sanitises the diffs against current
-state, applies them with the existing chatApply logic, and saves with the same rev/backup rules as PUT /api/state.
-→ 200 `{"ok":true,"applied":n,"skipped":n,"rev":n}`, 409 `{"error":"conflict"}`, 400 for nothing valid.
+## Generated apps: Frizz can build ANY screen
+Panels stay as the instant path for simple structured info. For anything else (games, simulators, visualisations, custom
+tools, animations, interactive lessons, dashboards) the hub's text model writes one self-contained HTML/CSS/JS document.
+- `build_app(request, data?)` starts a job and returns at once: `{"result":{"app_id","status":"building"},"ui":{"type":"app","app_id","title","status":"building"}}`.
+- `edit_app(request, app_id?)`: changes the app on screen (default: the latest one), same response. Old version kept for undo.
+- `manage_apps(action: list|open|pin|unpin|delete|undo, name?)`. `open` and `undo` return an `app` card.
+- `POST /api/apps/{id}/build` (tablet calls it as soon as it gets a `building` card; it runs the generation inside that request,
+  up to 60 s, idempotent) → `{"app":App}` or `{"error"}`. `GET /api/apps/{id}` → `{"app":App}`. `GET /api/apps` → `{"pinned":[{id,title,emoji}]}`.
+- App = `{"id","title","emoji","version","status":"building|ready|failed","html","state":<json|null>,"error"}`. html max 300 KB.
+- `PUT /api/apps/{id}/state {"state":<json, max 64 KB>}` → `{"ok":true}`.
+- `POST /api/apps/{id}/error {"version","message"}`: the tablet reports a JS error seen within 5 s of load; the hub may do ONE
+  automatic repair per version → `{"repair":true|false}`; if true the tablet calls build again.
+Sandbox (tablet): separate WebView, opaque origin, NO network at all (block every request, plus CSP
+`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:`),
+no file/content access, no permissions, no popups, no navigation, no cookies. The tablet injects the CSP and the bridge itself.
+The only bridge is `window.frizz`: `save(obj)`, `load()` → Promise(obj|null), `say(text)` (only after a real tap, max 300 chars),
+`close()`, `theme` ("light"|"dark"). It must not reach hub tools, keys, settings or other apps' state.

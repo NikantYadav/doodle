@@ -112,3 +112,61 @@ unlimited. `models[].active` marks the model that would be picked right now for 
 
 ## GET /api/health → `{"ok":true,"plugins":[...],"gemini_key":true,"gemini_keys":{"total":3,"available":2,"in_cooldown":1,"invalid":0,"next_available_in_s":0},"live_model":"gemini-4-live","text_model":"gemini-3.5-flash-lite","active_live_model":"gemini-4-live","active_text_model":"gemini-3.8-flash","live_models":[...],"text_models":[...], ...}`
 `live_model` / `text_model` are the preferred (first) models; `active_*` are the models that would be used right now (null if none is usable).
+
+# v2 additions (prefetch, media, panels, LifeOS)
+
+## Session prefetch
+`GET /api/session` also returns `"new_session_expires_at": <epoch_ms>` (last moment the token can OPEN a session),
+`"expires_at": <epoch_ms>`, and a `Server-Timing` header. The token is still single use.
+- The tablet keeps ONE unused session in memory (never on disk). It refills after a session ends, and when the cached one is
+  within 2 min of `new_session_expires_at`. No other polling; back off on errors (1, 5, 15 min). Never loop on 503.
+- The system prompt contains exactly one line starting `Current local date and time: `. The tablet replaces that line with
+  the device's current time when it connects, because a prefetched setup may be old.
+- If a cached session fails to open, drop it and fetch a fresh one once, silently.
+- The mic starts at the wake event. PCM is buffered (max 10 s, drop oldest) and flushed in order after `setupComplete`.
+
+## UI cards: POST /api/tools/{name} may return these `ui` types as well
+- `{"type":"video","video_id":"<11 chars>","title","subtitle","image"}`: open the full-screen YouTube player.
+- `{"type":"article","title","subtitle","image","url":"https://...","text":"plain text paragraphs separated by \n\n"}`:
+  open the native reader; `text` may be empty, then offer/open `url` in the web view.
+- `{"type":"panel","panel":<Panel>}`: show a generated screen.
+- `{"type":"proposal","proposal_id":"...","title":"...","items":["human readable change", ...]}`: LifeOS confirm card.
+Unknown types fall back to a text card.
+
+## Panel (Frizz-generated UI): data only, fixed depth, rendered natively. No HTML, no scripts.
+```json
+{"id":"slug","title":"...","subtitle":"...","accent":"blue|teal|violet|amber|rose|green",
+ "sections":[{"kind":"text|list|checklist|stats|table|progress|timeline|steps|image|bars|actions",
+              "title":"...","text":"...","image":"https://...","columns":["..."],
+              "items":[{"title":"...","detail":"...","value":"...","number":0,"max":0,"done":false,"cells":["..."],
+                        "say":"text sent to Frizz as if the user said it, when tapped"}]}]}
+```
+Limits: 8 sections, 20 items each, strings 500 chars. Unknown kinds render as `list`. `number`/`max` drive progress and bars.
+Hub tools: `show_panel(title, subtitle?, accent?, sections[])` (create or replace on screen), `manage_panels(action: list|open|pin|unpin|delete, name?)`.
+`GET /api/panels` → `{"pinned":[Panel]}` for the home screen (tablet reads at start and after any manage_panels call).
+Checklist ticks are sent with `POST /api/panels/{id}/check {"section":0,"item":1,"done":true}` → `{"ok":true}`.
+
+## New device tools (declared by the hub, executed on the tablet)
+- `open_url(url, title?)`: https only, in-app web view.
+- `media_control(action: play|pause|stop|forward|back|fullscreen, seconds?)`: the on-screen VIDEO only (music stays with Spotify tools).
+- `close_screen()`: close the video, article, web page or panel and go home.
+- `set_guest_mode(on: bool)`: turning ON works by voice; turning OFF needs a tap in Settings, so return
+  `{"ok":false,"error":"Turn guest mode off in Settings"}`.
+
+## Hub media tools
+- `youtube_play(query)` → `video` card. `find_articles(query?, publication?)` → `list` card. `open_article(url_or_title)` → `article` card.
+
+## LifeOS
+LifeOS rule: AI only PROPOSES. Nothing is written until the user explicitly accepts.
+- `lifeos_read(section)`: today|week|tasks|habits|goals|health|money|family|appointments. Trimmed, speakable result.
+- `lifeos_propose(request)` → `{"result":{"proposal_id","changes":[...],"reply"}, "ui": proposal card}`. Writes nothing.
+- `lifeos_apply(proposal_id)`: applies a stored proposal (single use, 10 min TTL).
+Tablet gate: it forwards `lifeos_apply` ONLY if a user utterance was transcribed after that proposal card appeared, or the user
+tapped Accept (then it calls the tool itself). Otherwise it answers `{"error":"Ask the user to confirm first"}`. Reject drops the card.
+Guest mode: every request carries `X-Frizz-Guest: 1`. The hub then omits lifeos_* and memory tools/facts from the session, refuses
+those tools with `{"error":"Guest mode is on"}`, and returns no pinned panels. Toggling it discards the prefetched session.
+
+### lifeos-backend: POST /api/chat/apply (cookie-gated like the rest)
+Body `{"proposedDiffs":[ProposedDiff], "rev": <rev the proposal was based on, optional>}`. Re-sanitises the diffs against current
+state, applies them with the existing chatApply logic, and saves with the same rev/backup rules as PUT /api/state.
+→ 200 `{"ok":true,"applied":n,"skipped":n,"rev":n}`, 409 `{"error":"conflict"}`, 400 for nothing valid.

@@ -1,0 +1,6 @@
+# Personal project with its own repos and credentials: never commit it here
+/life-os/
+
+.env
+.env.*
+!.env.example

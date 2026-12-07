@@ -47,6 +47,7 @@ class NowPlayingCoordinator(
     private var jobs = ArrayList<Job>()
     @Volatile private var started = false
     @Volatile private var listenerConnected = false
+    private var published: UiCard? = null
 
     fun start() {
         if (started) return
@@ -155,11 +156,12 @@ class NowPlayingCoordinator(
         AssistantState.update { st ->
             val cur = st.card
             when {
-                want == null -> if (cur != null && cur.type == "now_playing") st.copy(card = null) else st
+                want == null -> if (cur != null && cur == published) st.copy(card = null) else st     // only what we put there
                 cur == null || cur.type == "now_playing" -> if (cur == want) st else st.copy(card = want)
                 else -> st
             }
         }
+        published = want
     }
 
     // ---- UI actions / tool ---------------------------------------------------------------------------------

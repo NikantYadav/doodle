@@ -467,7 +467,7 @@ class LyricsToolTest {
         val none = run(LyricsToolResult.NoLyrics)
         assertEquals("false", none["ok"]!!.jsonPrimitive.content)
         assertEquals("No lyrics found for this song", none["error"]!!.jsonPrimitive.content)
-        assertEquals(setOf("ok"), run(LyricsToolResult.Hidden).keys)
+        assertEquals(setOf("ok", "synced"), run(LyricsToolResult.Hidden).keys)
         assertNotNull(run(LyricsToolResult.NothingPlaying)["error"]); assertNotNull(run(LyricsToolResult.NoAccess)["error"])
     }
 

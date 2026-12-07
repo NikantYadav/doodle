@@ -24,6 +24,10 @@ class MediaSessionWatcher(
         lateinit var callback: MediaController.Callback
         var lastArt: Artwork? = null
         var lastBitmapRef: Bitmap? = null
+        // What the callbacks delivered (so a callback never has to fetch a second full-size picture over binder).
+        var md: MediaMetadata? = null
+        var pb: PlaybackState? = null
+        var remote = false
     }
 
     private val thread = HandlerThread("np-media").apply { start() }
@@ -83,9 +87,9 @@ class MediaSessionWatcher(
             val e = entries.getOrPut(id) {
                 Entry(id, c).also { en ->
                     en.callback = object : MediaController.Callback() {
-                        override fun onMetadataChanged(metadata: MediaMetadata?) = push(en)
-                        override fun onPlaybackStateChanged(state: PlaybackState?) = push(en)
-                        override fun onAudioInfoChanged(info: MediaController.PlaybackInfo) = push(en)
+                        override fun onMetadataChanged(metadata: MediaMetadata?) { en.md = metadata; push(en) }
+                        override fun onPlaybackStateChanged(state: PlaybackState?) { en.pb = state; push(en) }
+                        override fun onAudioInfoChanged(info: MediaController.PlaybackInfo) { en.remote = info.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE; push(en) }
                         override fun onSessionDestroyed() {
                             entries.remove(en.id)
                             try { en.controller.unregisterCallback(this) } catch (_: Exception) {}
@@ -93,8 +97,10 @@ class MediaSessionWatcher(
                         }
                     }
                     try { c.registerCallback(en.callback, handler) } catch (_: Exception) {}
+                    try { en.md = c.metadata } catch (_: Exception) {}       // once, at attach; later metadata comes from the callback
                 }
             }
+            try { e.pb = c.playbackState; e.remote = c.playbackInfo?.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE } catch (_: Exception) {}
             push(e)
         }
         tracker.syncSessions(ids)
@@ -104,8 +110,8 @@ class MediaSessionWatcher(
     private fun push(e: Entry) {
         try {
             val c = e.controller
-            val md = c.metadata
-            val pb = c.playbackState
+            val md = e.md
+            val pb = e.pb
             val art = try { artOf(e, md) } catch (_: Exception) { e.lastArt }
             val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
             val artist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
@@ -120,7 +126,7 @@ class MediaSessionWatcher(
                 positionMs = pb?.position ?: -1L,
                 positionUpdatedAt = pb?.lastPositionUpdateTime ?: 0L,
                 speed = pb?.playbackSpeed ?: 1f,
-                remote = c.playbackInfo?.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_REMOTE,
+                remote = e.remote,
             )
             tracker.onSession(snap)
             onActivity()

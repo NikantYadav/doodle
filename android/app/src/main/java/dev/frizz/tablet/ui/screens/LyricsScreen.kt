@@ -176,7 +176,7 @@ private fun LyricsBody(d: NowPlayingData, state: LyricsState, offsetMs: Int, lan
 private fun lyricStyle(text: String, sp: TextUnit): TextStyle {
     val indic = needsSystemFont(text)
     return TextStyle(
-        fontSize = sp, fontWeight = FontWeight.Medium, fontFamily = if (indic) FontFamily.Default else null,
+        fontSize = sp, fontWeight = FontWeight.Medium, fontFamily = if (indic) FontFamily.Default else dev.frizz.tablet.ui.Manrope,
         lineHeight = sp * (if (indic) 1.5f else 1.32f),
     )
 }

@@ -36,7 +36,7 @@ class LyricsTool(private val host: LyricsHost) {
         val on = (args["on"] as? JsonPrimitive)?.let { it.booleanOrNull ?: it.contentOrNull?.lowercase()?.let { s -> s == "true" || s == "on" } } ?: true
         return when (val r = host.showLyrics(on)) {
             is LyricsToolResult.Shown -> ToolOutcome(buildJsonObject { put("ok", true); put("synced", r.synced) })
-            LyricsToolResult.Hidden -> ToolOutcome(buildJsonObject { put("ok", true) })
+            LyricsToolResult.Hidden -> ToolOutcome(buildJsonObject { put("ok", true); put("synced", false) })
             LyricsToolResult.NoLyrics -> ToolOutcome(errorJson(ERR_NO_LYRICS))
             LyricsToolResult.NothingPlaying -> ToolOutcome(errorJson(ERR_NOTHING))
             LyricsToolResult.NoAccess -> ToolOutcome(errorJson(ERR_NO_ACCESS))

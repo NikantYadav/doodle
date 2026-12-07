@@ -27,7 +27,7 @@ class Model:
     def __init__(self, *outs, delay=0.0):
         self.outs, self.calls, self.delay = list(outs), [], delay
 
-    async def __call__(self, prompt_, system=None, search=False, json_mode=False, model=None, models=None, max_tokens=None):
+    async def __call__(self, prompt_, system=None, search=False, json_mode=False, model=None, models=None, max_tokens=None, **kw):
         self.calls.append({"prompt": prompt_, "system": system, "models": models, "max_tokens": max_tokens})
         if self.delay:
             await asyncio.sleep(self.delay)
@@ -87,7 +87,7 @@ def test_app_models_env_and_one_call_through_the_key_pool(client, monkeypatch):
     monkeypatch.setenv("GEMINI_APP_MODELS", "app-one,app-two")
     seen = []
 
-    async def once(prompt_, system, search, json_mode, model, max_tokens=None):
+    async def once(prompt_, system, search, json_mode, model, max_tokens=None, **kw):
         seen.append((model, max_tokens))
         return {"text": good_doc(), "sources": []}
 
@@ -310,3 +310,21 @@ def test_generation_prompt_has_the_required_guidance():
         assert needle.lower() in s.lower(), needle
     assert "CONTEXT FROM THE CONVERSATION" in prompt.user_prompt("build", "x", data="d")
     assert "ERROR: boom" in prompt.user_prompt("repair", "x", current_html="<html>", error="boom")
+
+
+def test_every_new_route_works_through_the_vercel_path_rewrite(client, model):
+    """vercel.json sends /api/<x> to /api/index?__path=<x>; apps and panels must resolve identically (also with trailing slash)."""
+    model(good_doc())
+    R = "/api/index?__path="
+    aid, _ = new_app(client)
+    assert client.post(f"{R}apps/{aid}/build", headers=HEADERS).json()["app"]["status"] == "ready"
+    assert client.get(f"{R}apps", headers=HEADERS).json() == {"pinned": []}
+    assert client.get(f"{R}apps/", headers=HEADERS).status_code == 200
+    assert client.get(f"{R}apps/{aid}", headers=HEADERS).json()["app"]["html"].startswith("<!DOCTYPE")
+    assert client.put(f"{R}apps/{aid}/state", headers=HEADERS, json={"state": {"score": 3}}).status_code == 200
+    assert client.get(f"{R}apps/{aid}", headers=HEADERS).json()["app"]["state"] == {"score": 3}
+    assert client.post(f"{R}apps/{aid}/error", headers=HEADERS, json={"message": "x is not defined"}).status_code == 200
+    assert client.get(f"{R}panels", headers=HEADERS).status_code == 200
+    assert client.get(f"{R}panels/", headers=HEADERS).status_code == 200
+    assert client.post(f"{R}panels/nope/check", headers=HEADERS, json={"section": 0, "item": 0, "done": True}).status_code == 404
+    assert client.get(f"{R}apps").status_code == 401           # key still enforced after the rewrite

@@ -72,6 +72,9 @@ def _words(s: str) -> set:
     return {w for w in fuzzy.norm(s).split() if len(w) > 2}
 
 
+_FILLER = re.compile(r"^(hidden )?open thread\b|^links for\b|\bclassifieds?\b|^mantic monday", re.I)
+
+
 def _fit(topic: str, *texts: str) -> float:
     t = _words(topic)
     if not t:
@@ -80,14 +83,28 @@ def _fit(topic: str, *texts: str) -> float:
     return len(t & hay) / len(t)
 
 
-async def _fetch_feed(url: str):
-    try:
-        r = await safefetch.fetch(url, max_bytes=1_500_000, timeout=12, accept="application/rss+xml,application/atom+xml,application/xml;q=0.9,*/*;q=0.5")
-        if r.status >= 400:
-            return []
-        return reader.parse_feed(r.body)[1]
-    except Exception:  # noqa: BLE001  - one broken favourite must not break the search
+async def _fetch_feed_once(url: str):
+    r = await safefetch.fetch(url, max_bytes=1_500_000, timeout=12, accept="application/rss+xml,application/atom+xml,application/xml;q=0.9,*/*;q=0.5")
+    if r.status >= 400:
         return []
+    return reader.parse_feed(r.body)[1]
+
+
+async def _fetch_feed(url: str):
+    """A broken favourite must not break the search. A bare custom domain often has no /feed (noahpinion.blog answers 404,
+    www.noahpinion.blog works), so the www host is tried too."""
+    host = urlsplit(url).hostname or ""
+    tries = [url]
+    if host and not host.startswith("www.") and not host.endswith(".substack.com"):
+        tries.append(url.replace(f"//{host}", f"//www.{host}", 1))
+    for u in tries:
+        try:
+            items = await _fetch_feed_once(u)
+        except Exception:  # noqa: BLE001
+            continue
+        if items:
+            return items
+    return []
 
 
 class Plugin(BasePlugin):
@@ -190,6 +207,7 @@ class Plugin(BasePlugin):
         fav_hits = [c for c in cands.values() if not topic or _fit(topic, c["title"], c["summary"]) >= 0.5]
         need_search = not publication and (len([c for c in fav_hits if c["free"]]) < 3 if topic else not favs)
         searched = False
+        search_failed = False
         if need_search and keypool.configured_keys():
             q = topic
             if not q:
@@ -203,6 +221,7 @@ class Plugin(BasePlugin):
                 urls = await self._search_urls(q)
             except gemini.GeminiError as e:
                 urls = []
+                search_failed = True
                 if not cands:
                     return {"error": f"search is unavailable right now: {e}"}
             searched = True
@@ -212,15 +231,26 @@ class Plugin(BasePlugin):
                     v["order"] = order
                     v["from"] = "search"
                     cands[canon(v["url"])] = v
-        pool = list(cands.values()) if topic else [c for c in cands.values()]
-        if topic:
-            pool = [c for c in pool if c.get("from") == "search" or _fit(topic, c["title"], c["summary"]) >= 0.34] or pool
-        ranked = sorted(pool, key=lambda c: -self._score(c, topic, read, c.get("order", 3)))[:6]
+        pool = list(cands.values())
+        if topic:  # never hand over an unrelated article just because it was free (smoke test: "sleep" opened an AI essay)
+            pool = [c for c in pool if c.get("from") == "search" or _fit(topic, c["title"], c["summary"]) >= 0.34]
+            if not pool:
+                why = "" if searched and not search_failed else "; web search is not available right now"
+                return {"error": f"I couldn't find a readable article about {topic}{why}, and none of the favourite feeds covers it. "
+                                 "Say so; offer to recommend something from the favourites instead (find_articles with no topic)."}
+        pool = [c for c in pool if not _FILLER.search(c["title"])] or pool
+        ordered = sorted(pool, key=lambda c: -self._score(c, topic, read, c.get("order", 3)))
+        ranked, per_site = [], {}
+        for c in ordered:  # at most 2 per publication while there is a choice, so one prolific feed does not fill the list
+            if per_site.get(c["site"], 0) < 2:
+                ranked.append(c)
+                per_site[c["site"]] = per_site.get(c["site"], 0) + 1
+        ranked = (ranked + [c for c in ordered if c not in ranked])[:6] if len(ranked) < 3 else ranked[:6]
         if not ranked:
             return {"error": "I couldn't find anything readable"
                     + ("" if searched else "; add favourites in SUBSTACK_FEEDS or give me a topic")}
         results = [{"n": i + 1, "title": c["title"][:120], "publication": c["site"][:60], "date": c["date"], "free_to_read": c["free"],
-                    "why": (c["summary"] or "")[:140], "url": c["url"]} for i, c in enumerate(ranked)]
+                    "why": (c["summary"] if re.search(r"\w", c["summary"] or "") else "")[:140], "url": c["url"]} for i, c in enumerate(ranked)]
         if not ctx.guest:
             await ctx.store.set(LAST_KEY, ranked, ttl=2 * 3600)
         if open_best:
@@ -268,7 +298,7 @@ class Plugin(BasePlugin):
             note = f"Only the free preview is public; the full article is at {r.url}. Do not try to get around the paywall."
         elif truncated:
             note = f"Only part of the text could be read; the full page is at {r.url}."
-        res = {"title": title, "publication": site, "author": pg.author, "date": pg.date, "truncated": truncated, "url": r.url,
+        res = {"title": title, "publication": site, "author": pg.author or item.get("author", ""), "date": pg.date or item.get("date", ""), "truncated": truncated, "url": r.url,
                "text": text[:4000], "notice": NOTICE}
         if note:
             res["note"] = note

@@ -231,7 +231,9 @@ validator rejects the output, all within `FRIZZ_APP_BUDGET_S` (default 50 s, cla
 recovery stops two builds at once. The document must be one self-contained HTML file with no network, no external
 resources, and only the `window.frizz` bridge (`save/load/say/close/theme`). A failed edit keeps the working version; the
 tablet reports JavaScript errors to `POST /api/apps/{id}/error` and gets at most one auto-repair per version.
-Limits: HTML 300 KB, saved state 64 KB.
+Limits: HTML 300 KB, saved state 64 KB. Generation streams with `thinking_level=low` (`FRIZZ_APP_THINKING`) and gives up on a
+model that is silent for 15 s, because smoke tests showed `gemini-3.8-flash` answering 503 "high demand" and a second request
+hanging for the rest of the budget.
 
 ## Session latency and prefetch
 

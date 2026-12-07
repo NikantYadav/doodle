@@ -113,7 +113,7 @@ def _clean(s: str) -> str:
     for p in re.split(r"\n\s*\n", s):
         p = re.sub(r"[ \t\r\f\v]+", " ", p)
         p = re.sub(r" ?\n ?", "\n", p).strip()
-        if len(p) >= 2 and (not paras or paras[-1] != p):
+        if len(p) >= 2 and re.search(r"\w", p) and (not paras or paras[-1] != p):  # no '...' / '***' placeholder paragraphs
             paras.append(p)
     return "\n\n".join(paras)
 
@@ -220,4 +220,6 @@ def _strip_tags(h: str) -> str:
 
 
 def looks_paywalled_item(it: Item) -> bool:
-    return bool(PAYWALL_TEXT.search(it.full_text[-800:] + it.summary)) or (not it.full_text)
+    # Substack ends the feed text of a paid post with a bare "Read more" line after the free preview
+    return bool(PAYWALL_TEXT.search(it.full_text[-800:] + it.summary)) or (not it.full_text) \
+        or bool(re.search(r"(?:^|\n)\s*(?:Read more|Continue reading|Keep reading)\s*$", it.full_text))

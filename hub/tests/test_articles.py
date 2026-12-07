@@ -196,7 +196,7 @@ def test_guest_mode_keeps_no_history(client, model):
 
 def test_search_failure_and_nothing_found(client, model, monkeypatch):
     util.set_transport(httpx.MockTransport(Web({})))
-    assert "couldn't find anything" in call(client, "find_articles", topic="x")["error"]
+    assert "couldn't find" in call(client, "find_articles", topic="x")["error"]
 
     async def boom(*a, **k):
         raise gemini.GeminiError("quota")
@@ -207,3 +207,46 @@ def test_search_failure_and_nothing_found(client, model, monkeypatch):
 
 def test_canon():
     assert canon("https://A.com/p/x/?utm=1#f") == canon("https://a.com/p/x")
+
+
+def test_unrelated_favourites_are_never_opened_for_a_topic_when_search_fails(client, model, monkeypatch):
+    """Smoke test found: topic 'sleep' + failing search grounding opened the newest unrelated feed post."""
+    monkeypatch.setenv("SUBSTACK_FEEDS", "alpha")
+    web = Web({("alpha.substack.com", "/feed"): feed([("How AI could end the world", "https://alpha.substack.com/p/ai", "...", BODY)])})
+    util.set_transport(httpx.MockTransport(web))
+
+    async def boom(*a, **k):
+        raise gemini.GeminiError("429 RESOURCE_EXHAUSTED", code=429)
+
+    monkeypatch.setattr(gemini, "generate_text", boom)
+    j = call(client, "find_articles", topic="sleep", open_best=True)
+    assert "error" in j and "sleep" in j["error"] and "ui" not in j
+    assert not any(p.startswith("/p/") for _, p in web.seen)      # nothing was opened
+    ok = call(client, "find_articles")                              # a recommendation with no topic still works from the feeds
+    assert ok["result"]["articles"][0]["why"].strip(". ") != ""     # a "..." blurb is replaced by real text
+
+
+def test_bare_custom_domain_falls_back_to_www_and_lists_mix_publications(client, model, monkeypatch):
+    """Smoke test: noahpinion.blog/feed is a 404, www.noahpinion.blog/feed works; one feed filled all 6 slots."""
+    monkeypatch.setenv("SUBSTACK_FEEDS", "alpha,beta.example")
+    HOSTS["www.beta.example"] = HOSTS["alpha.substack.com"]
+    a = [(f"Alpha essay {i}", f"https://alpha.substack.com/p/a{i}", "x", BODY) for i in range(5)] + \
+        [("Open Thread 12", "https://alpha.substack.com/p/ot", "x", BODY)]
+    b = [("Beta essay", "https://www.beta.example/p/b1", "x", BODY)]
+    web = Web({("alpha.substack.com", "/feed"): feed(a), ("www.beta.example", "/feed"): feed(b, "beta")})
+    util.set_transport(httpx.MockTransport(web))
+    titles = [x["title"] for x in call(client, "find_articles")["result"]["articles"]]
+    assert "Beta essay" in titles                       # reached through the www fallback
+    assert sum(t.startswith("Alpha") for t in titles) <= 5 and "Open Thread 12" not in titles
+    sites = [x["publication"] for x in call(client, "find_articles")["result"]["articles"]]
+    assert max(sites.count(s) for s in set(sites)) <= 5
+
+
+def test_substack_paid_preview_ending_in_read_more_is_not_free(client, model, monkeypatch):
+    """Smoke test: Noahpinion's paid post ended with a bare 'Read more' line and was offered as free_to_read."""
+    monkeypatch.setenv("SUBSTACK_FEEDS", "alpha")
+    items = [("Paid piece", "https://alpha.substack.com/p/paid", "x", BODY + "</p><p>Read more"),
+             ("Free piece", "https://alpha.substack.com/p/free", "x", BODY + "</p><p>Subscribe now")]
+    util.set_transport(httpx.MockTransport(Web({("alpha.substack.com", "/feed"): feed(items)})))
+    arts = {a["title"]: a for a in call(client, "find_articles")["result"]["articles"]}
+    assert arts["Paid piece"]["free_to_read"] is False and arts["Free piece"]["free_to_read"] is True

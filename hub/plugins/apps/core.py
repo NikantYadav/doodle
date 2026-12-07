@@ -127,7 +127,8 @@ def is_busy(rec: dict) -> bool:
 # ----------------------------------------------------------------------------- generation
 async def _call_model(system: str, user: str, timeout: float) -> str:
     out = await asyncio.wait_for(
-        gemini.generate_text(user, system=system, models=config.app_models(), max_tokens=32000), timeout)
+        gemini.generate_text(user, system=system, models=config.app_models(), max_tokens=32000,
+                             thinking=config.env("FRIZZ_APP_THINKING", "low") or None, first_token_s=15), timeout)
     return validate.extract_document(out["text"])
 
 

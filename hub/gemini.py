@@ -219,12 +219,14 @@ async def generate_text(
     model: Optional[str] = None,
     models: Optional[list] = None,
     max_tokens: Optional[int] = None,
+    thinking: Optional[str] = None,
+    first_token_s: Optional[float] = None,
 ) -> dict:
     """Returns {"text": str, "sources": [{"title","uri"}]}. Runs through the key pool: least-utilised usable key for
     the preferred model first, then the next model in GEMINI_TEXT_MODELS only if no key can serve it.
     An explicit `model` pins the call to that model (keys still rotate)."""
     models = [model] if model else (models or config.text_models())
-    extra = {"max_tokens": max_tokens} if max_tokens else {}
+    extra = {k: v for k, v in (("max_tokens", max_tokens), ("thinking", thinking), ("first_token_s", first_token_s)) if v}
     try:
         return (await keypool.run_models(
             lambda m: _generate_text_once(prompt, system, search, json_mode, m, **extra), models, kind="text"))[0]
@@ -232,7 +234,8 @@ async def generate_text(
         raise GeminiError(str(e)) from e
 
 
-async def _generate_text_once(prompt, system, search, json_mode, model, max_tokens: Optional[int] = None) -> dict:
+async def _generate_text_once(prompt, system, search, json_mode, model, max_tokens: Optional[int] = None,
+                              thinking: Optional[str] = None, first_token_s: Optional[float] = None) -> dict:
     from google.genai import types
 
     kwargs: dict[str, Any] = {}
@@ -244,14 +247,25 @@ async def _generate_text_once(prompt, system, search, json_mode, model, max_toke
         kwargs["response_mime_type"] = "application/json"
     if max_tokens:
         kwargs["max_output_tokens"] = max_tokens
-    cfg = types.GenerateContentConfig(**kwargs)
     client = _sdk_client()
-    try:
-        resp = await client.aio.models.generate_content(
-            model=model or config.text_model(), contents=prompt, config=cfg
-        )
-    except Exception as e:  # noqa: BLE001
-        raise _wrap(e) from e
+    use_thinking = thinking
+    while True:
+        cfg_kw = dict(kwargs)
+        if use_thinking:  # less thinking = first token in ~1 s instead of ~6 s (measured on 3.5 Flash Lite)
+            cfg_kw["thinking_config"] = types.ThinkingConfig(thinking_level=use_thinking)
+        cfg = types.GenerateContentConfig(**cfg_kw)
+        try:
+            if first_token_s:
+                return await _stream_text(client, model or config.text_model(), prompt, cfg, first_token_s)
+            resp = await client.aio.models.generate_content(model=model or config.text_model(), contents=prompt, config=cfg)
+            break
+        except GeminiError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            if use_thinking and "thinking" in str(e).lower():  # a model that does not take thinking_level
+                use_thinking = None
+                continue
+            raise _wrap(e) from e
     sources: list[dict] = []
     try:
         gm = resp.candidates[0].grounding_metadata
@@ -261,6 +275,28 @@ async def _generate_text_once(prompt, system, search, json_mode, model, max_toke
     except Exception:
         pass
     return {"text": (resp.text or "").strip(), "sources": sources}
+
+
+async def _stream_text(client, model: str, prompt, cfg, first_token_s: float) -> dict:
+    """Streamed generation that gives up on a model that sends nothing for `first_token_s` (a hung request would otherwise
+    eat the whole time budget; the key pool then moves on to the next key or model)."""
+    try:
+        it = (await asyncio.wait_for(client.aio.models.generate_content_stream(model=model, contents=prompt, config=cfg),
+                                     first_token_s)).__aiter__()
+        parts: list[str] = []
+        while True:
+            try:
+                ch = await asyncio.wait_for(it.__anext__(), first_token_s if not parts else 30)
+            except StopAsyncIteration:
+                break
+            parts.append(ch.text or "")
+    except asyncio.TimeoutError as e:
+        raise GeminiError(f"model {model} sent nothing for {first_token_s:.0f}s", code=504, status="DEADLINE_EXCEEDED") from e
+    except GeminiError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise _wrap(e) from e
+    return {"text": "".join(parts).strip(), "sources": []}
 
 
 def parse_json_loose(text: str) -> Any:

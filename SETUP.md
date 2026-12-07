@@ -171,7 +171,7 @@ used up. Only videos that the owner allows to be embedded are played.
 ### Articles ("read me something good")
 
 Add `SUBSTACK_FEEDS` with the newsletters you like, separated by commas. Each entry can be just the Substack name
-(`astralcodexten`), a custom domain (`noahpinion.blog`) or the full feed address (`https://example.substack.com/feed`).
+(`astralcodexten`), a custom domain (`www.noahpinion.blog`) or the full feed address (`https://example.substack.com/feed`).
 You can then say "find me an article about sleep" or "open the best post from Noahpinion". Frizz only offers pages it has
 really fetched, prefers ones that are free to read, and never bypasses a paywall: if a post is cut off it tells you and
 gives the link. Without `SUBSTACK_FEEDS` it can still find articles through Google Search (needs your Gemini key).

@@ -157,10 +157,13 @@ private fun LyricsBody(d: NowPlayingData, state: LyricsState, offsetMs: Int, lan
             SyncedLyrics(ready.lyrics.synced!!, d, offsetMs, landscape, modifier)
         ready != null -> PlainLyrics(ready.lyrics, landscape, modifier)
         else -> {
+            // Only a settled answer for THIS song gets text; while the answer is on its way (or still belongs to the previous song) the area stays empty.
             val msg = when {
-                state is LyricsState.Loading && state.key == key -> ""
                 state is LyricsState.Instrumental && state.key == key -> "Instrumental"
-                else -> "No lyrics found"
+                state is LyricsState.NotFound && state.key == key -> "No lyrics found"
+                state is LyricsState.Failed && state.key == key -> "No lyrics found"
+                state is LyricsState.None && !d.track.music -> "No lyrics found"
+                else -> ""
             }
             Box(modifier, contentAlignment = Alignment.Center) {
                 if (msg.isNotEmpty()) Text(msg, fontSize = 24.sp, color = pal.textFaint, textAlign = TextAlign.Center)

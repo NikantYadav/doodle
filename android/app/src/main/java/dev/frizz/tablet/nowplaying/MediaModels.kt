@@ -59,7 +59,8 @@ data class PositionClock(
     fun positionAt(now: Long): Long? {
         if (!syncable || !fresh) return null
         var p = positionMs
-        if (playing && speed > 0f && updatedAt > 0) p += ((now - updatedAt).coerceAtLeast(0) * speed).toLong()
+        // some players report speed 0 while playing: that must not freeze the lyrics
+        if (playing && updatedAt > 0) p += ((now - updatedAt).coerceAtLeast(0) * (if (speed > 0f) speed else 1f)).toLong()
         if (durationMs > 0) {
             if (p > durationMs + 3_000) return null     // belongs to a longer, previous track
             p = p.coerceAtMost(durationMs)

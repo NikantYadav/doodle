@@ -238,7 +238,7 @@ class NowPlayingTrackerTest {
         assertEquals(13_000L, clock().positionAt(4_000))
         assertEquals(13_000L, clock(speed = 1.5f).positionAt(3_000))
         assertEquals(10_000L, clock(playing = false).positionAt(500_000))
-        assertEquals(10_000L, clock(speed = 0f).positionAt(9_000))
+        assertEquals("speed 0 while playing is a player quirk, not a frozen song", 18_000L, clock(speed = 0f).positionAt(9_000))
         assertEquals("elapsed time can never run backwards", 10_000L, clock().positionAt(500))
     }
 

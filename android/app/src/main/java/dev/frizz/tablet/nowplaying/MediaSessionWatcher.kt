@@ -106,7 +106,7 @@ class MediaSessionWatcher(
             val c = e.controller
             val md = c.metadata
             val pb = c.playbackState
-            val art = artOf(e, md)
+            val art = try { artOf(e, md) } catch (_: Exception) { e.lastArt }
             val title = md?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
             val artist = md?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: md?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
                 ?: md?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)

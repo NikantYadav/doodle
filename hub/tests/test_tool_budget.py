@@ -6,7 +6,7 @@ import registry
 import session
 from ctx import make_ctx
 
-BUDGET_BYTES = 12_600  # 12,388 with every plugin on
+BUDGET_BYTES = 13_000  # about 12,850 with every plugin on
 
 
 def _setup(monkeypatch, guest=False):

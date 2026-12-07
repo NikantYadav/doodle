@@ -448,6 +448,15 @@ class Plugin(BasePlugin):
             ["name"],
         ),
         _t(
+            "queue_songs",
+            "Spotify queue: add songs after the current one, start a new set now, or show what's next.",
+            {
+                "action": {"type": "string", "enum": ["add", "play_now", "show"]},
+                "songs": {"type": "array", "items": {"type": "string"}, "description": "'Title - Artist', in order, max 25"},
+            },
+            ["action"],
+        ),
+        _t(
             "recommend",
             "Recommend songs (mood, genre, 'like X'); optionally queue, play or save as a playlist.",
             {
@@ -467,7 +476,7 @@ class Plugin(BasePlugin):
     async def system_prompt_snippet(self, ctx):
         return (
             "Music: play for a specific song/artist/album, play_my_playlist for own playlists, recommend for open requests "
-            "('something chill'). Never ask which device."
+            "('something chill'), queue_songs for named songs or a set you pick together. Never ask which device."
         )
 
     # ------------------------------------------------------------------ dispatch
@@ -609,6 +618,55 @@ class Plugin(BasePlugin):
         return {"result": {"added": t["name"], "by": artists_of(t), "to": p["name"]}}
 
     # ------------------------------------------------------------------ recommendations
+    async def _t_queue_songs(self, sp, a):
+        action = a.get("action") or "add"
+        if action == "show":
+            d = await sp.req("GET", "/me/player/queue") or {}
+            names = [f"{t['name']} by {artists_of(t)}" if artists_of(t) else t["name"] for t in d.get("queue") or [] if t and t.get("name")][:10]
+            if not names:
+                return {"result": {"up_next": [], "note": "Nothing is queued."}}
+            return {"result": {"up_next": names}, "ui": {"type": "list", "title": "Up next", "items": names}}
+        raw = a.get("songs") or []
+        wanted = [str(x).strip()[:150] for x in ([raw] if isinstance(raw, str) else raw) if str(x).strip()][:25]
+        if not wanted:
+            raise SpotifyError("Tell me which songs to queue.")
+        sem = asyncio.Semaphore(4)
+
+        async def find(text):
+            title, _, artist = text.rpartition(" - ") if " - " in text else (text, "", "")
+            async with sem:
+                d = await sp.search(f"{title} {artist}".strip(), "track", 5)
+            items = [t for t in (d.get("tracks") or {}).get("items", []) if t]
+            if not artist or not title.isascii():  # Spotify matches across scripts, our text comparison can't
+                return items[0] if items else None
+            good = [t for t in items if fuzzy.score(title, t["name"]) >= 0.6]
+            return next((t for t in good if fuzzy.score(artist, artists_of(t)) >= 0.5), good[0] if good else None)
+
+        found = await asyncio.gather(*[find(w) for w in wanted])
+        missing = [w for w, t in zip(wanted, found) if not t]
+        picks = list({t["uri"]: t for t in found if t}.values())
+        if not picks:
+            raise SpotifyError("I couldn't find any of those songs on Spotify.")
+        dev = await sp.pick_device()
+        if action == "play_now":
+            await sp.req("PUT", "/me/player/play", params={"device_id": dev["id"]}, json={"uris": [t["uri"] for t in picks]})
+        else:
+            for i, t in enumerate(picks):  # one by one: Spotify keeps the order of the requests
+                try:
+                    await sp.req("POST", "/me/player/queue", params={"uri": t["uri"], "device_id": dev["id"]})
+                except SpotifyError:
+                    if i == 0:
+                        raise
+                    missing += [x["name"] for x in picks[i:]]
+                    picks = picks[:i]
+                    break
+        names = [f"{t['name']} by {artists_of(t)}" for t in picks]
+        res = {"playing_now" if action == "play_now" else "queued": names}
+        if missing:
+            res["not_added"] = missing
+        ui = card(picks[0]) if action == "play_now" else {"type": "list", "title": "Added to queue", "items": names}
+        return {"result": res, "ui": ui}
+
     async def _t_recommend(self, sp, a):
         request = (a.get("request") or "").strip() or "music I'd like"
         action = a.get("action") or "just_tell"

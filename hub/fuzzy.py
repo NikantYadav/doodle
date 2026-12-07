@@ -20,7 +20,10 @@ def norm(s: str) -> str:
 def score(query: str, candidate: str) -> float:
     q, c = norm(query), norm(candidate)
     if not q or not c:
-        return 0.0
+        # nothing left after ASCII folding / filler removal: other scripts (Hindi, Punjabi...) or names made of filler words
+        q, c = (re.sub(r"\s+", " ", unicodedata.normalize("NFC", x or "").casefold()).strip() for x in (query, candidate))
+        if not q or not c:
+            return 0.0
     if q == c:
         return 1.0
     qt, ct = set(q.split()), set(c.split())

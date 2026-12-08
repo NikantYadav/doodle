@@ -3,7 +3,7 @@
 show_panel creates or replaces a panel (same title = same panel, so Frizz can UPDATE it as the talk evolves),
 manage_panels lists/opens/pins/unpins/deletes. Recent and pinned panels persist in the store. Routes:
 GET /api/panels -> {"pinned":[Panel]} (home screen), POST /api/panels/{id}/check (checklist ticks).
-For anything that needs real interaction or custom visuals Frizz uses the generated apps instead (plugins/apps).
+Free-form visuals (diagrams, pictures, animation) use the `display` tool instead (plugins/display).
 """
 from __future__ import annotations
 
@@ -118,8 +118,8 @@ class Plugin(BasePlugin):
 
     async def system_prompt_snippet(self, ctx):
         s = ("Screens: when something is easier to see than hear (plans, comparisons, recipes, itineraries, checklists, trackers) use "
-             "show_panel and speak only a short summary; update it with the SAME title as the talk evolves. show_panel is for simple structured "
-             "info; use build_app for anything else.")
+             "show_panel and speak only a short summary; update it with the SAME title as the talk evolves. show_panel is for structured "
+             "info to keep (tickable checklists); use display for pictures, diagrams and anything free-form.")
         return s if ctx.guest else s + " manage_panels saves or removes panels."
 
     async def call(self, name, args, ctx):

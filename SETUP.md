@@ -205,10 +205,10 @@ turns the tool off while guest mode is on. On Vercel, mark `LIFEOS_PASSWORD` as 
 `FRIZZ_TOKEN_NEW_SESSION_MIN` (default 240) is how long a fetched voice token can still start a session, and
 `FRIZZ_TOKEN_SESSION_MIN` (default 30) is how long one conversation may run. Google allows at most just under 20 hours.
 
-### Apps Frizz builds for you
+### Pictures and diagrams on screen
 
-"Make me a pomodoro timer" or "build a game" works with just your Gemini key. Building takes up to about a minute. To
-change the models used, set `GEMINI_APP_MODELS` (see `hub/.env.example`).
+Nothing to set up. Ask "show me how the solar system is arranged" or "draw the water cycle" and Frizz draws it on the screen while it talks.
+Say "close" to go back. It needs no extra key.
 
 ## Optional: use several Gemini keys (more headroom, automatic failover)
 

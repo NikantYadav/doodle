@@ -4,8 +4,8 @@ FastAPI service that sits between the Frizz tablet app and Gemini. It
 
 * mints **ephemeral Gemini Live tokens** and returns the full Live `setup` (`GET /api/session`);
 * executes **hub tools** for the model (`POST /api/tools/{name}`): Spotify, memory, reminders, web search, weather, time,
-  YouTube, articles, on-screen panels, generated apps and a read-only LifeOS view;
-* serves due **reminders** to the tablet (`GET /api/events`), plus panels (`/api/panels`) and generated apps (`/api/apps`).
+  YouTube, articles, on-screen panels, a free-form `display` screen and a read-only LifeOS view;
+* serves due **reminders** to the tablet (`GET /api/events`), plus panels (`/api/panels`).
 
 The interface with the tablet is defined in `../CONTRACT.md`. All requests need header `X-Frizz-Key: <FRIZZ_DEVICE_KEY>`
 (only the Spotify browser routes also accept `?key=`). With `FRIZZ_DEVICE_KEY` unset every route fails closed (503).
@@ -23,7 +23,7 @@ gemini.py           ephemeral token minting, text/JSON generation, opt-in Google
 tavily.py           Tavily web search client (cache, monthly credit counter, spoken errors)
 device_tools.py     declarations of tablet-side tools (target "device")
 store.py            KV: Upstash Redis REST, else .data/store.json (or /tmp on Vercel)
-plugins/            spotify  memory  reminders  search  weather  info  youtube  articles  panels  apps  lifeos  _template
+plugins/            spotify  memory  reminders  search  weather  info  youtube  articles  panels  display  lifeos  _template
 scripts/live_test.py  talk to Gemini Live from your PC, tools routed to the hub
 scripts/profile_session.py  offline /api/session profile (fake Upstash + Gemini, counts round trips, no real calls)
 tests/              pytest suite (external HTTP mocked)
@@ -190,7 +190,7 @@ Device tools (executed on the tablet) are declared in `device_tools.py`.
 | youtube | youtube_play (YouTube Data API v3, needs `YOUTUBE_API_KEY`; embeddable videos only) |
 | articles | find_articles, open_article (needs `SUBSTACK_FEEDS` and/or `TAVILY_API_KEY`) |
 | panels | show_panel, manage_panels; `GET /api/panels`, `POST /api/panels/{id}/check` |
-| apps | build_app, edit_app, manage_apps; `GET/POST /api/apps`, `GET/PUT /api/apps/{id}[/state]`, `POST /api/apps/{id}/error` |
+| display | display(title, html): free-form screen, sanitised and wrapped by the hub (no route, nothing stored) |
 | lifeos | lifeos_read (READ ONLY; needs `LIFEOS_URL`, `LIFEOS_EMAIL`, `LIFEOS_PASSWORD`) |
 | device (tablet) | set_timer, cancel_timer, set_volume, set_brightness, open_app, stop_listening, get_device_status, open_url, media_control, close_screen, set_guest_mode |
 
@@ -200,8 +200,8 @@ Live `setup` with everything enabled grows beyond 12 KB (currently about 12.0 KB
 ### Guest mode
 
 The tablet sends `X-Frizz-Guest: 1` while guest mode is on. The hub then hides and refuses private tools
-(`memory`, `lifeos`, `manage_panels`, `manage_apps`, and anything a plugin marks via `guest_blocked`) and adds a note to the
-system prompt. Generated apps made in guest mode are stored separately and expire after one hour.
+(`memory`, `lifeos`, `manage_panels`, and anything a plugin marks via `guest_blocked`) and adds a note to the
+system prompt. `display` stays available to guests (nothing is stored).
 
 ### LifeOS (read only)
 
@@ -237,16 +237,23 @@ no failover, nothing written to the ledger), so a grounding 429 can no longer pu
 (`YOUTUBE_SEARCH_DAILY`, default 90). On `quotaExceeded` YouTube is switched off until Pacific midnight.
 `videos.list` (embeddable + syndicated check) costs 1 unit from the 10,000/day pool. No scraping.
 
-### Generated apps
+### Display (free-form screen)
 
-`build_app` makes one call per build through the key pool (`GEMINI_APP_MODELS`), plus at most one automatic repair when the
-validator rejects the output, all within `FRIZZ_APP_BUDGET_S` (default 50 s, clamped 15 to 56). A lock with stale-lock
-recovery stops two builds at once. The document must be one self-contained HTML file with no network, no external
-resources, and only the `window.frizz` bridge (`save/load/say/close/theme`). A failed edit keeps the working version; the
-tablet reports JavaScript errors to `POST /api/apps/{id}/error` and gets at most one auto-repair per version.
-Limits: HTML 300 KB, saved state 64 KB. App generation moves to the next model after ONE failed key (a 503 "high demand" hits every key alike). It streams with `thinking_level=low` (`FRIZZ_APP_THINKING`) and gives up on a
-model that is silent for 15 s, because smoke tests showed `gemini-3.8-flash` answering 503 "high demand" and a second request
-hanging for the rest of the budget.
+`display(title, html)`: the Live model writes a compact body fragment (HTML, inline SVG, `<style>`, CSS animation; under 4 KB is typical, hard
+limit 40 KB) and the hub answers `{"result":{"shown":title},"ui":{"type":"display","title","html":"<!DOCTYPE html>..."}}`. There is no build job,
+no second model call, no saved state and no JavaScript.
+
+* `plugins/display/sanitize.py` rebuilds the fragment from a parse tree (html.parser, stdlib): allowlisted elements and attributes only, SVG with its
+  own allowlist (no `foreignObject`, `image`, `filter`, `script`; `use` and animation only toward `#fragments`, animations may only target plain
+  presentation attributes), images only as small `data:image/...;base64` URIs, a CSS parser for `<style>` and `style=""` (no `url()` except
+  `url(#id)`, no `@import`, `@font-face`, escapes, `expression`, `behavior`), size, depth, element and rule limits. Dangerous elements disappear with
+  their content, harmless unknown wrappers (links, forms, buttons) are unwrapped. The output is escaped by us, never by regex stripping.
+* `plugins/display/style.py` is the house stylesheet and the page wrapper: `<html data-theme="auto">` (the tablet swaps in `light` or `dark`), a CSP
+  meta tag, large type that scales with the screen (`vmin`), neutrals plus one blue accent, no gradients, shadows or glow. Helper classes the model
+  can use (also listed in the system prompt): `big`, `label`, `stat`, `cols`/`cols-2`/`cols-3`, `card`, `row`, `center`, `fig`, `tag`, `bar`, `steps`,
+  `muted accent good warn bad`, SVG fills/strokes (`fill-*`, `stroke-*`, `f1`-`f6`, `s1`-`s6`, `t-mid`), animations (`spin pulse bob`), and CSS
+  variables `--fg --bg --muted --line --card --accent --c1..--c6`. Changing the stylesheet changes every screen without a new APK.
+* An empty fragment, or one that is empty after cleaning, returns an error so the model can retry; over 40 KB returns an error too.
 
 ## Session latency and prefetch
 

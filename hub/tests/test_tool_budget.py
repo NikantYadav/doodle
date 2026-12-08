@@ -28,7 +28,7 @@ def test_tool_names_unique_and_new_device_tools_declared(monkeypatch):
     names = [t["name"] for t in s["tools"][0]["functionDeclarations"]]
     assert len(names) == len(set(names))
     for n in ("open_url", "media_control", "close_screen", "set_guest_mode", "lifeos_read", "youtube_play",
-              "find_articles", "open_article", "show_panel", "manage_panels", "build_app", "edit_app", "manage_apps"):
+              "find_articles", "open_article", "show_panel", "manage_panels", "display"):
         assert n in names, n
     # old tools keep their names
     for n in ("set_timer", "cancel_timer", "set_volume", "set_brightness", "open_app", "stop_listening",

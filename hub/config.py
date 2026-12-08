@@ -53,12 +53,6 @@ DEFAULT_TEXT_MODELS = (
     "gemini-3.6-flash",
     "gemini-3-flash-preview",  # the API lists "3 Flash" under this ID
 )
-DEFAULT_APP_MODELS = (  # generated apps (build_app): strongest first; each build is ONE call (+ at most one repair)
-    "gemini-3.8-flash",
-    "gemini-4-hydrogen",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
-)
 DEFAULT_LIVE_MODELS = (
     "gemini-4-live",
     "gemini-3.8-live",
@@ -115,10 +109,6 @@ def live_model() -> str:
 def text_model() -> str:
     """The preferred (first) text model. The model actually used is chosen per call by keypool."""
     return text_models()[0]
-
-
-def app_models() -> list[str]:
-    return _model_list("GEMINI_APP_MODELS", "GEMINI_APP_MODEL", DEFAULT_APP_MODELS)
 
 
 # --------------------------------------------------------------------------- ephemeral token windows

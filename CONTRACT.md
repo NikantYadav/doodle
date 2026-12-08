@@ -130,7 +130,7 @@ unlimited. `models[].active` marks the model that would be picked right now for 
 - `{"type":"article","title","subtitle","image","url":"https://...","text":"plain text paragraphs separated by \n\n"}`:
   open the native reader; `text` may be empty, then offer/open `url` in the web view.
 - `{"type":"panel","panel":<Panel>}`: show a generated screen.
-- `{"type":"app", ...}`: a generated app, see "Generated apps".
+- `{"type":"display","title","html"}`: a free-form screen drawn by Frizz, see "Display".
 Unknown types fall back to a text card.
 
 ## Panel (Frizz-generated UI): data only, fixed depth, rendered natively. No HTML, no scripts.
@@ -169,23 +169,20 @@ Checklist ticks are sent with `POST /api/panels/{id}/check {"section":0,"item":1
   refuses those tools with `{"error":"Guest mode is on"}`, and returns no pinned panels or saved apps. Toggling it discards the
   prefetched session.
 
-## Generated apps: Frizz can build ANY screen
-Panels stay as the instant path for simple structured info. For anything else (games, simulators, visualisations, custom
-tools, animations, interactive lessons, dashboards) the hub's text model writes one self-contained HTML/CSS/JS document.
-- `build_app(request, data?)` starts a job and returns at once: `{"result":{"app_id","status":"building"},"ui":{"type":"app","app_id","title","status":"building"}}`.
-- `edit_app(request, app_id?)`: changes the app on screen (default: the latest one), same response. Old version kept for undo.
-- `manage_apps(action: list|open|pin|unpin|delete|undo, name?)`. `open` and `undo` return an `app` card.
-- `POST /api/apps/{id}/build` (tablet calls it as soon as it gets a `building` card; it runs the generation inside that request,
-  up to 60 s, idempotent) → `{"app":App}` or `{"error"}`. `GET /api/apps/{id}` → `{"app":App}`. `GET /api/apps` → `{"pinned":[{id,title,emoji}]}`.
-- App = `{"id","title","emoji","version","status":"building|ready|failed","html","state":<json|null>,"error"}`. html max 300 KB.
-- `PUT /api/apps/{id}/state {"state":<json, max 64 KB>}` → `{"ok":true}`.
-- `POST /api/apps/{id}/error {"version","message"}`: the tablet reports a JS error seen within 5 s of load; the hub may do ONE
-  automatic repair per version → `{"repair":true|false}`; if true the tablet calls build again.
-Sandbox (tablet): separate WebView, opaque origin, NO network at all (block every request, plus CSP
-`default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:`),
-no file/content access, no permissions, no popups, no navigation, no cookies. The tablet injects the CSP and the bridge itself.
-The only bridge is `window.frizz`: `save(obj)`, `load()` → Promise(obj|null), `say(text)` (only after a real tap, max 300 chars),
-`close()`, `theme` ("light"|"dark"). It must not reach hub tools, keys, settings or other apps' state.
+## Display: Frizz can show ANYTHING on its screen (user decision, replaces "Generated apps")
+The user does not want Frizz to build apps. Frizz draws what it wants to show, at once, while it talks. There is no build job, no second
+model call, no saved app, no app state and no JavaScript. Panels stay for structured info with native checklists and pins.
+- Hub tool `display(title, html)`: the Live model writes `html` itself, a compact BODY FRAGMENT (HTML, inline CSS, `<style>`, inline SVG,
+  CSS animation). Target under 4 KB, hard limit 40 KB. Calling it again replaces what is on screen; that is also how Frizz changes it.
+- Response: `{"result":{"shown":"<title>"},"ui":{"type":"display","title":"...","html":"<!DOCTYPE html>..."}}`. `ui.html` is a COMPLETE document:
+  the hub sanitises the fragment with an allowlist (no script, event handlers, forms, frames, links, remote URLs, `@import`) and wraps it in
+  its own page with the house stylesheet, so the look can change without a new APK. The fragment alone must look good with no CSS of its own.
+- Theme: the document's root is exactly `<html data-theme="auto">`. The tablet replaces `auto` with `light` or `dark` before loading, and reloads
+  when the theme changes. The stylesheet defines both sets of colours as CSS variables.
+- Tablet: full screen in a WebView with JavaScript OFF, no bridge, all network, file and content access blocked, all navigation blocked, and a
+  CSP of `default-src 'none'; style-src 'unsafe-inline'; img-src data:`. Native close button; closes by voice like other screens; content may
+  scroll. The voice session keeps running on top. An empty or oversized `html` falls back to a text card with the title.
+- Nothing is stored. Guests may use it.
 
 ## Lyrics (tablet only; the hub just declares the tool)
 - Device tool `show_lyrics(on: bool)` → `{"ok":true,"synced":bool}` or `{"ok":false,"error":"No lyrics found for this song"}`.

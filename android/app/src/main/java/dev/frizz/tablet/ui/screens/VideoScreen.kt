@@ -179,7 +179,7 @@ fun VideoScreen(v: Screen.Video, ui: UiState, handler: UiHandler?) {
                 if (infoH > 0.dp) Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(v.title, fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = pal.text, maxLines = 2)
                     if (v.subtitle.isNotBlank()) Text(v.subtitle, fontSize = 18.sp, color = pal.textDim, maxLines = 1)
-                    Text("Say “pause”, “skip 30 seconds” or “close”", fontSize = 15.sp, color = pal.textFaint)
+                    Text("Say “Hey Jarvis”, then “pause”, “skip 30 seconds” or “close”", fontSize = 15.sp, color = pal.textFaint)
                 }
             }
         }

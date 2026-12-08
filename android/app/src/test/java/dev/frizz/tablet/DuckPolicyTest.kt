@@ -131,4 +131,12 @@ class DuckPolicyTest {
         assertEquals(3, p.begin(10, true))          // a new conversation re-arms the policy
         assertTrue(p.managing)
     }
+
+    @Test fun onlyCallsThatReallyStartASongEndTheConversation() {
+        val m = dev.frizz.tablet.audio.MusicTools
+        for (t in listOf("play", "resume", "next", "previous", "play_my_playlist")) org.junit.Assert.assertTrue(t, m.startsMusic(t, null))
+        org.junit.Assert.assertTrue(m.startsMusic("queue_songs", "play_now")); org.junit.Assert.assertTrue(m.startsMusic("recommend", "play"))
+        for ((t, a) in listOf("queue_songs" to "add", "queue_songs" to "show", "recommend" to "just_tell", "recommend" to null, "pause" to null, "whats_playing" to null))
+            org.junit.Assert.assertFalse("$t $a", m.startsMusic(t, a))
+    }
 }

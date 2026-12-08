@@ -24,6 +24,14 @@ object MusicTools {
         "play", "resume", "next", "previous", "play_my_playlist", "recommend" -> MusicIntent.PLAYING
         else -> MusicIntent.NONE
     }
+
+    /** Calls after which a song is audible. Then Frizz goes quiet, gives the volume back and stops listening, so no start is missed. */
+    fun startsMusic(tool: String, action: String?): Boolean = when (tool) {
+        "play", "resume", "next", "previous", "play_my_playlist" -> true
+        "queue_songs" -> action == "play_now"
+        "recommend" -> action == "play"
+        else -> false
+    }
 }
 
 /** Volume level saved while we hold the music stream down, so a crash or kill can be repaired at the next start. */

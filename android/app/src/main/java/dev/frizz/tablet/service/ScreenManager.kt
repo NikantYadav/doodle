@@ -5,6 +5,7 @@ import android.util.Log
 import dev.frizz.tablet.data.SettingsStore
 import dev.frizz.tablet.media.MediaAction
 import dev.frizz.tablet.media.MediaCommand
+import dev.frizz.tablet.media.VideoMicPolicy
 import dev.frizz.tablet.media.VideoResumePolicy
 import dev.frizz.tablet.net.HubClient
 import dev.frizz.tablet.net.Panel
@@ -39,6 +40,9 @@ class ScreenManager(
     }
 
     private val videoPolicy = VideoResumePolicy()
+    private val videoMic = VideoMicPolicy()
+    /** True once a video plays during this conversation: the mic must not reach Gemini and the conversation should end. */
+    val videoHasTheRoom: Boolean get() = videoMic.latched
     private var conversing = false
     private var pinnedJob: Job? = null
 
@@ -51,6 +55,7 @@ class ScreenManager(
         when (card.type) {
             "video" -> {
                 val id = card.videoId ?: return false
+                videoMic.onVideoOpened()
                 setScreen(Screen.Video(id, card.title.orEmpty(), card.subtitle.orEmpty(), card.image, nonce = SystemClock.elapsedRealtime()))
                 AssistantState.update { it.copy(videoPlaying = false) }
             }
@@ -77,6 +82,7 @@ class ScreenManager(
     override fun hasVideo() = screen is Screen.Video
     override fun media(cmd: MediaCommand) {
         videoPolicy.onCommand(cmd.action)
+        videoMic.onCommand(cmd.action)
         if (cmd.action == MediaAction.FULLSCREEN) { toggleVideoFullscreen(); return }
         if (cmd.action == MediaAction.STOP) {
             // stop = pause + back to the start; the screen stays so "play" can restart it
@@ -97,7 +103,7 @@ class ScreenManager(
         setScreen(Screen.PanelView(panel, now))
     }
 
-    override fun videoState(playing: Boolean) { AssistantState.update { if (it.videoPlaying != playing) it.copy(videoPlaying = playing) else it } }
+    override fun videoState(playing: Boolean) { videoMic.onPlayerState(playing); AssistantState.update { if (it.videoPlaying != playing) it.copy(videoPlaying = playing) else it } }
     override fun videoError(code: Int) { Log.w(TAG, "video error $code") }
 
     override fun toggleVideoFullscreen() {
@@ -133,6 +139,7 @@ class ScreenManager(
     /** Pause the video while Frizz and the user talk. */
     fun onConversationStart() {
         conversing = true
+        videoMic.onConversationStart()
         val st = AssistantState.state.value
         if (videoPolicy.onConversationStart(st.screen is Screen.Video && st.videoPlaying))
             MediaBus.commands.tryEmit(MediaCommand(MediaAction.PAUSE))
@@ -141,6 +148,7 @@ class ScreenManager(
     /** Resume afterwards unless the user said pause/stop (or closed the video). */
     fun onConversationEnd() {
         conversing = false
+        videoMic.onConversationEnd()
         if (videoPolicy.onConversationEnd(screen is Screen.Video)) MediaBus.commands.tryEmit(MediaCommand(MediaAction.PLAY))
     }
 

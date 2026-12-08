@@ -246,12 +246,24 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     @Volatile private var activityTouch = 0L
     private fun touchActivity() { activityTouch = SystemClock.elapsedRealtime() }
 
+    /** A song was started during this conversation (see MusicTools.startsMusic). */
+    @Volatile private var musicStarted = false
+
+    /** A song or video is playing because the user asked for it: do not listen to it, do not talk over it, end the conversation. */
+    private val roomTaken get() = musicStarted || screens.videoHasTheRoom
+
+    private fun startsMedia(name: String, args: JsonObject) = name == "youtube_play" || name == "media_control" ||
+        dev.frizz.tablet.audio.MusicTools.startsMusic(name, actionOf(args))
+
+    private fun actionOf(args: JsonObject) = (args["action"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+
     private fun beginSession() {
         if (sessionActive) return
         val s = settings.current
         if (!s.configured) { fail("Hub URL / device key not set", speak = true); return }
         if (!hasMicPermission()) { fail("Microphone permission missing", speak = true); return }
         stopRequested = false
+        musicStarted = false
         sessionRunning = true
         sessionT0 = SystemClock.elapsedRealtime()
         AssistantState.timings.value = SessionTimings(at = System.currentTimeMillis())
@@ -263,15 +275,15 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                 wake.stop() // joins the wake thread -> AudioRecord released; only then does the session mic open
                 sounds.stopSpeaking()
                 gate.clear()
+                screens.onConversationStart()         // before the mic opens: pauses a playing video
                 // The session mic starts NOW, long before the socket is ready: speech is buffered (10 s) and flushed after setupComplete.
                 val muteWhileSpeaking = s.muteWhileSpeaking
                 val ok = mic.start(
-                    onChunk = { buf, len -> if (!(muteWhileSpeaking && player.isPlaying)) gate.offer(buf, len) },
+                    onChunk = { buf, len -> if (!(muteWhileSpeaking && player.isPlaying) && !roomTaken) gate.offer(buf, len) },
                     onLevel = { lvl -> AssistantState.micLevel.value = lvl },
                 )
                 if (!ok) { fail("Microphone unavailable.", speak = true); return@launch }
                 gate.mask(sounds.chime(true))          // the chime must not reach Gemini as speech
-                screens.onConversationStart()
                 AssistantState.update { it.copy(inputText = "", outputText = "", error = null, status = "", phase = Phase.LISTENING) }
                 runSession()
             } finally {
@@ -280,7 +292,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                 AssistantState.update { it.copy(phase = if (it.phase == Phase.ERROR) it.phase else Phase.IDLE) }
                 AssistantState.micLevel.value = 0f; AssistantState.outLevel.value = 0f
                 sessionRunning = false
-                sounds.chime(false)
+                if (!roomTaken) sounds.chime(false)  // no beep over the first seconds of a song or video
                 synchronized(pendingText) { pendingText.clear() }
                 screens.onConversationEnd()
                 startWake()
@@ -440,7 +452,9 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         var turnComplete = false
         var outputStarted = false
         var toolsInFlight = 0
+        var onlyMedia = false
         var endRequestedAt = 0L
+        var quiet = false          // only media was asked for and it plays now: the reply is shown, not spoken
         val idleMs = s.idleTimeoutSec.coerceIn(5, 60) * 1000L
         AssistantState.update { it.copy(phase = if (it.phase == Phase.ERROR) it.phase else Phase.LISTENING) }
 
@@ -479,13 +493,13 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                             if (m.audio.isNotEmpty()) {
                                 beginTurnIfNeeded()
                                 outputStarted = true; lastActivity = now; turnComplete = false
-                                m.audio.forEach { player.write(it) }
+                                if (!quiet) m.audio.forEach { player.write(it) }
                                 if (!firstAudioLogged) {
                                     firstAudioLogged = true
                                     val ft = AssistantState.timings.value?.copy(firstAudioMs = now - t0)
                                     if (ft != null) { AssistantState.timings.value = ft; Log.i(TAG, "first audio: ${ft.summary()}") }
                                 }
-                                AssistantState.update { it.copy(phase = Phase.SPEAKING) }
+                                if (!quiet) AssistantState.update { it.copy(phase = Phase.SPEAKING) }
                             }
                             m.outputTranscription?.let { t ->
                                 beginTurnIfNeeded()
@@ -496,6 +510,8 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                             if (m.toolCalls.isNotEmpty()) {
                                 lastActivity = now
                                 toolsInFlight += m.toolCalls.size
+                                onlyMedia = m.toolCalls.all { startsMedia(it.name, it.args) }
+                                quiet = false
                                 AssistantState.update { it.copy(phase = Phase.THINKING) }
                                 val calls = m.toolCalls
                                 jobs += launch {
@@ -513,12 +529,13 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                             lastActivity = now
                             ev.outcomes.forEach { o -> o.ui?.let { c -> if (!screens.handleCard(c)) showCard(c) } }
                             if (ev.outcomes.any { it.endSession } && endRequestedAt == 0L) endRequestedAt = now
+                            quiet = roomTaken && onlyMedia && toolsInFlight == 0
                             if (toolsInFlight == 0 && AssistantState.state.value.phase == Phase.THINKING)
-                                AssistantState.update { it.copy(phase = Phase.LISTENING) }
+                                AssistantState.update { it.copy(phase = if (quiet) Phase.IDLE else Phase.LISTENING) }
                         }
                         is Ev.Closed -> {
                             Log.i(TAG, "closed ${ev.code} ${ev.reason}")
-                            if (endRequestedAt != 0L) return@coroutineScope End.DONE
+                            if (endRequestedAt != 0L || roomTaken) return@coroutineScope End.DONE
                             val closeText = listOfNotNull(ev.reason, ev.err?.message).joinToString(" ")
                             if (KeyErrors.isReportable(ev.code, closeText))
                                 return@coroutineScope End.SWITCH_KEY(info.keyId, closeText, ev.code, info.model)
@@ -535,9 +552,11 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                                 lastInputAt != 0L && now - lastInputAt > 1200
                             ) AssistantState.update { it.copy(phase = Phase.THINKING) }
 
+                            // A song or video plays: hand the room to it. The short wait lets a second request of the same sentence finish.
+                            if (roomTaken && endRequestedAt == 0L && toolsInFlight == 0) endRequestedAt = now
                             if (endRequestedAt != 0L) {
                                 // stop_listening: let the farewell finish, then close.
-                                if ((!playing && now - maxOf(endRequestedAt, player.lastActivityAt) > 1500) ||
+                                if ((!playing && toolsInFlight == 0 && now - maxOf(endRequestedAt, player.lastActivityAt) > 1500) ||
                                     now - endRequestedAt > 8000
                                 ) return@coroutineScope End.DONE
                             } else {
@@ -574,6 +593,10 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         }
         if (name == "manage_panels") screens.refreshPinned()
         duck.noteTool(name)
+        if (r.error == null && resp["error"] == null && dev.frizz.tablet.audio.MusicTools.startsMusic(name, actionOf(args))) {
+            musicStarted = true
+            duck.end()                           // full volume from the first second, not when the conversation closes
+        }
         return ToolOutcome(resp, r.ui)
     }
 

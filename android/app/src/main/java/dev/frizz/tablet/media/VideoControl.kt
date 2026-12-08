@@ -32,6 +32,35 @@ data class MediaCommand(val action: MediaAction, val seconds: Int = 10) {
 }
 
 /**
+ * "Never listen to the video": once a video makes sound during a conversation, its speech would reach Gemini as if the user said
+ * it (and keep the conversation open for ever). [latched] = stop sending the mic and end the conversation; "Hey Jarvis" then
+ * pauses the video and starts a new one. Latched until the next conversation, so a short buffering gap never reopens the mic.
+ */
+class VideoMicPolicy {
+    @Volatile var latched = false
+        private set
+    private var conversing = false
+    private var playing = false
+
+    @Synchronized fun onConversationStart() { conversing = true; latched = false }
+    @Synchronized fun onConversationEnd() { conversing = false }
+
+    /** A video was opened by a tool: it starts by itself in a moment. */
+    @Synchronized fun onVideoOpened() { playing = false; if (conversing) latched = true }
+
+    /** Voice commands after which the video plays on. Pause and stop leave it silent, so the conversation may go on. */
+    @Synchronized fun onCommand(a: MediaAction) {
+        if (conversing && a != MediaAction.PAUSE && a != MediaAction.STOP) latched = true
+    }
+
+    /** Player state. Only a CHANGE to playing counts: at the wake event the video is still playing until our pause arrives. */
+    @Synchronized fun onPlayerState(nowPlaying: Boolean) {
+        if (nowPlaying && !playing && conversing) latched = true
+        playing = nowPlaying
+    }
+}
+
+/**
  * "Pause the video during a conversation and resume after it unless it was told to stop."
  * Only an explicit pause or stop given by voice during the conversation (or closing the video) cancels the resume.
  */

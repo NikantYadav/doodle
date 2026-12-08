@@ -201,27 +201,34 @@ screen rearranges around them. `display` is removed from hub and tablet (an old 
   `compare` (2 to 4 options side by side: each item title = option, value = headline, cells = its points, `columns` = label of each point).
 - Item gains optional `"icon":"sun|cloud|rain|snow|storm|fog|wind|moon"`; anything else is dropped.
 - Mood only: `sections` empty or missing with a non-neutral `mood` -> `{"result":{"mood":"..."},"ui":{"type":"mood","mood":"..."}}`; nothing stored.
-- The model uses it on its own when an answer has parts, numbers, steps, options or times. Not for one-line facts, small talk, timers or
-  music/video requests. It chooses the kinds that fit the question, keeps it short, and speaks only a brief summary.
+- The model uses it for nearly every answer with information (one fact: a hero); small talk and news get a mood only. Not for timers,
+  device controls, goodbyes or music/video requests. It chooses the kinds that fit the question, keeps it short, and speaks only a brief summary.
 
 ### Tablet behaviour
 - A `panel` card becomes `UiState.answer` (with its mood), NOT a full-screen screen. While talking: the orb and transcript shrink and move aside
   and the elements take the main area (landscape: orb column at the side; portrait: orb on top). Elements enter one after another; a panel with
   the same id updates in place.
-- It outlives the conversation: on the idle home screen the clock shrinks and the elements stay. Removed by its close button, `close_screen`, a
+- It outlives the conversation: on the idle home screen the clock shrinks and the elements stay. Removed by the NEXT answered request that
+  does not show or keep a panel (checklists and steps too; saved panels can be reopened), except requests that only call set_timer,
+  cancel_timer, set_volume, set_brightness, set_home, get_device_status, stop_listening, close_screen or manage_panels. A tool's own preview
+  card leaves with it, and is dropped as soon as a panel arrives. Also removed by its close button, `close_screen`, a
   new panel, guest toggle, or timeout: 5 min after the conversation ended or the last touch; 45 min if it has a checklist or steps.
 - Expand opens the full-screen panel view (also used by pinned panels). Ticks and `say` taps work everywhere.
 - If a video, article, web page or panel view is open, it stays open and the answer shows as a sheet over it until closed or the conversation ends.
   `close_screen` closes that sheet first, then the screen, then the answer.
 - Lyrics never cover an answer. Timers, reminders and the song card stay reachable.
-- Mood tints the background, orb and accent of the talking/home screen smoothly, in both themes, then returns to normal when the answer goes
+- `show_panel(keep: true)` without sections -> `{"ui":{"type":"keep","mood"?}}`: a follow-up, the elements stay.
+- A new panel while the full-screen panel view is open closes that view instead of showing as a sheet over it.
+- Results of get_weather, web_search and lifeos_read carry `"screen"`, a note telling the model to call show_panel.
+- Mood recolours the WHOLE app smoothly (background, cards, controls, lines, accent, orb, aurora; every screen), in both themes, then returns to the user's theme colour when the answer goes
   (mood only: 2 min after the conversation). Album tint applies only when there is no mood. Error colours always win. Text contrast is never reduced.
 - `show_panel` and `set_home` never count as "something else was asked" for the rule that songs and videos take the room.
 
 ### Home look: device tool `set_home(clock?, position?, weather?, greeting?, date?, pinned?, accent?, theme?, reset?)`
 - `clock`: small|normal|large|hidden|smaller|larger. `position`: left|center|right (the clock; landscape moves the orb column to the other side).
   `weather|greeting|date|pinned`: bool (false hides). `accent`: default|teal|green|blue|amber|red. `theme`: dark|light|system. `reset`: true restores
-  all defaults first (theme included).
+  all defaults first (theme included). `accent` is the theme colour of the whole app (background, cards, controls, lines, accent, orb,
+  aurora), not only of marks. Main text, error, warning and ok colours never change; dim text gets stronger.
 - Stored on the tablet, kept across restarts; applies at once. Only named fields change. Returns `{"ok":true,"look":{...all current values}}`, or
   `{"ok":false,"error":"..."}` if nothing valid was given. No purple or pink: an unknown accent is an error listing the choices.
 - The orb can not be hidden (it is the tap-to-talk button). Settings > Display has "Reset home look".

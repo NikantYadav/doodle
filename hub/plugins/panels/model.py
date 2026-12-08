@@ -8,7 +8,12 @@ import re
 from typing import Any
 
 ACCENTS = ("blue", "teal", "violet", "amber", "rose", "green")
-KINDS = ("text", "list", "checklist", "stats", "table", "progress", "timeline", "steps", "image", "bars", "actions")
+KINDS = ("text", "list", "checklist", "stats", "table", "progress", "timeline", "steps", "image", "bars", "actions",
+         "hero", "tiles", "compare")
+MOODS = ("neutral", "warm", "cool", "fresh", "sunny", "calm", "alert")
+MOOD_ACCENT = {"warm": "amber", "sunny": "amber", "cool": "blue", "fresh": "green", "calm": "teal", "alert": "rose"}
+ICONS = ("sun", "cloud", "rain", "snow", "storm", "fog", "wind", "moon")
+WIDTHS = ("half", "full")
 MAX_SECTIONS, MAX_ITEMS, MAX_STR, MAX_CELLS, MAX_COLUMNS = 8, 20, 500, 8, 8
 MAX_NUM = 1e9
 MAX_PANEL_BYTES = 60_000
@@ -47,10 +52,17 @@ def slug(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "panel"
 
 
+def clean_mood(v: Any) -> str:
+    m = _s(v, 12).lower()
+    return m if m in MOODS else "neutral"
+
+
 def _item(raw: Any, kind: str) -> dict:
     if not isinstance(raw, dict):
         raw = {"title": raw}
     it: dict[str, Any] = {}
+    if not _s(raw.get("title")):  # models sometimes name it text/label/name
+        raw = {**raw, "title": next((raw[k] for k in ("text", "label", "name") if _s(raw.get(k))), None)}
     for k in ("title", "detail", "value", "say"):
         v = _s(raw.get(k))
         if v:
@@ -66,6 +78,9 @@ def _item(raw: Any, kind: str) -> dict:
         it["number"] = n
     if mx is not None:
         it["max"] = mx
+    icon = _s(raw.get("icon"), 12).lower()
+    if icon in ICONS:
+        it["icon"] = icon
     if "done" in raw and raw["done"] is not None:
         it["done"] = raw["done"] is True or str(raw["done"]).lower() == "true"
     cells = raw.get("cells")
@@ -74,10 +89,11 @@ def _item(raw: Any, kind: str) -> dict:
     return it
 
 
-def sanitize_panel(raw: Any, title: str = "", subtitle: str = "", accent: str = "") -> dict:
+def sanitize_panel(raw: Any, title: str = "", subtitle: str = "", accent: str = "", mood: str = "") -> dict:
     """Accepts show_panel's arguments (or a stored panel dict); returns the clamped Panel. Raises PanelError."""
     if isinstance(raw, dict) and "sections" in raw:
-        title, subtitle, accent, sections = raw.get("title", title), raw.get("subtitle", subtitle), raw.get("accent", accent), raw["sections"]
+        title, subtitle, accent, mood, sections = (raw.get("title", title), raw.get("subtitle", subtitle), raw.get("accent", accent),
+                                                   raw.get("mood", mood), raw["sections"])
     else:
         sections = raw
     if isinstance(sections, str):  # a model that JSON-encoded the array
@@ -89,7 +105,7 @@ def sanitize_panel(raw: Any, title: str = "", subtitle: str = "", accent: str = 
         sections = [sections]
     if not isinstance(sections, list) or not sections:
         raise PanelError("a panel needs at least one section")
-    t = _s(title, 120) or "Panel"
+    title = _s(title, 120)
     out_sections = []
     for sec in sections[:MAX_SECTIONS]:
         if not isinstance(sec, dict):
@@ -97,6 +113,9 @@ def sanitize_panel(raw: Any, title: str = "", subtitle: str = "", accent: str = 
         kind = _s(sec.get("kind"), 20).lower()
         kind = kind if kind in KINDS else "list"
         s: dict[str, Any] = {"kind": kind}
+        width = _s(sec.get("width"), 8).lower()
+        if width in WIDTHS:
+            s["width"] = width
         for k in ("title", "text"):
             v = _s(sec.get(k))
             if v:
@@ -110,12 +129,16 @@ def sanitize_panel(raw: Any, title: str = "", subtitle: str = "", accent: str = 
         items = sec.get("items")
         if isinstance(items, list):
             s["items"] = [_item(i, kind) for i in items[:MAX_ITEMS]]
-        if len(s) > 1:  # a section with no content at all is dropped
+        if len(s) - ("width" in s) > 1:  # a section with no content at all is dropped
             out_sections.append(s)
     if not out_sections:
         raise PanelError("a panel needs at least one valid section")
-    panel = {"id": slug(t), "title": t, "subtitle": _s(subtitle, 200),
-             "accent": (_s(accent, 12).lower() if _s(accent, 12).lower() in ACCENTS else "blue"), "sections": out_sections}
+    # untitled: name it after its first section title (else the subtitle, else the first hero/caption text) so panels do not all collide
+    t = title or next((x for x in (_s(sc.get("title"), 120) for sc in out_sections) if x), "") or _s(subtitle, 120) or "Panel"
+    mood = clean_mood(mood)
+    acc = _s(accent, 12).lower()
+    acc = acc if acc in ACCENTS else MOOD_ACCENT.get(mood, "blue")
+    panel = {"id": slug(t), "title": t, "subtitle": _s(subtitle, 200), "accent": acc, "mood": mood, "sections": out_sections}
     if len(json.dumps(panel, ensure_ascii=False)) > MAX_PANEL_BYTES:
         raise PanelError("that panel is too big; make it shorter (fewer or shorter items)")
     return panel

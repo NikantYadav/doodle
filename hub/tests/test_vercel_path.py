@@ -31,9 +31,9 @@ def test_public_health_and_404_path(client):
     assert r.status_code == 404 and r.json()["path"] == "/api/nope"
 
 
-def test_panels_and_display_work_through_the_rewrite(client, headers):
+def test_panels_work_through_the_rewrite(client, headers):
     assert client.get("/api/index?__path=panels", headers=headers).status_code == 200
     assert client.get("/api/index?__path=panels/", headers=headers).status_code == 200
-    j = client.post("/api/index?__path=tools/display", headers=headers, json={"args": {"title": "t", "html": "<p>hi</p>"}}).json()
-    assert j["ui"]["type"] == "display"
+    j = client.post("/api/index?__path=tools/display", headers=headers, json={"args": {"title": "t", "html": "<p>hi</p>"}})
+    assert j.status_code == 404 or "error" in j.json()                                          # display is gone
     assert client.post("/api/index?__path=apps/x/build", headers=headers).status_code == 404   # generated apps are gone

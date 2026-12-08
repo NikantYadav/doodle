@@ -6,7 +6,7 @@ import registry
 import session
 from ctx import make_ctx
 
-BUDGET_BYTES = 14_000  # display prompt with SVG example grew the setup by about 0.8 KB (12.8 KB -> 13.6 KB)
+BUDGET_BYTES = 13_100  # real size 13,017 B (was 13,706 with display)
 
 
 def _setup(monkeypatch, guest=False):
@@ -28,8 +28,9 @@ def test_tool_names_unique_and_new_device_tools_declared(monkeypatch):
     names = [t["name"] for t in s["tools"][0]["functionDeclarations"]]
     assert len(names) == len(set(names))
     for n in ("open_url", "media_control", "close_screen", "set_guest_mode", "lifeos_read", "youtube_play",
-              "find_articles", "open_article", "show_panel", "manage_panels", "display"):
+              "find_articles", "open_article", "show_panel", "manage_panels", "set_home"):
         assert n in names, n
+    assert "display" not in names
     # old tools keep their names
     for n in ("set_timer", "cancel_timer", "set_volume", "set_brightness", "open_app", "stop_listening",
               "get_device_status", "get_time", "remember", "forget", "recall", "add_reminder", "list_reminders",
@@ -48,3 +49,13 @@ def test_live_setup_never_contains_google_search(monkeypatch):
     s = _setup(monkeypatch)
     assert all(set(t) == {"functionDeclarations"} for t in s["tools"])
     assert "googleSearch" not in json.dumps(s) and "google_search" not in json.dumps(s)
+
+
+def test_set_home_declared_per_contract(monkeypatch):
+    s = _setup(monkeypatch)
+    d = next(t for t in s["tools"][0]["functionDeclarations"] if t["name"] == "set_home")
+    p = d["parameters"]["properties"]
+    assert set(p) == {"clock", "position", "weather", "greeting", "date", "pinned", "accent", "theme", "reset"}
+    assert p["clock"]["enum"] == ["small", "normal", "large", "hidden", "smaller", "larger"]
+    assert p["accent"]["enum"] == ["default", "teal", "green", "blue", "amber", "red"] and "required" not in d["parameters"]
+    assert registry.get_registry().is_device_tool("set_home")

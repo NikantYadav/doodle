@@ -4,7 +4,7 @@ FastAPI service that sits between the Frizz tablet app and Gemini. It
 
 * mints **ephemeral Gemini Live tokens** and returns the full Live `setup` (`GET /api/session`);
 * executes **hub tools** for the model (`POST /api/tools/{name}`): Spotify, memory, reminders, web search, weather, time,
-  YouTube, articles, on-screen panels, a free-form `display` screen and a read-only LifeOS view;
+  YouTube, articles, adaptive on-screen panels and a read-only LifeOS view;
 * serves due **reminders** to the tablet (`GET /api/events`), plus panels (`/api/panels`).
 
 The interface with the tablet is defined in `../CONTRACT.md`. All requests need header `X-Frizz-Key: <FRIZZ_DEVICE_KEY>`
@@ -23,7 +23,7 @@ gemini.py           ephemeral token minting, text/JSON generation, opt-in Google
 tavily.py           Tavily web search client (cache, monthly credit counter, spoken errors)
 device_tools.py     declarations of tablet-side tools (target "device")
 store.py            KV: Upstash Redis REST, else .data/store.json (or /tmp on Vercel)
-plugins/            spotify  memory  reminders  search  weather  info  youtube  articles  panels  display  lifeos  _template
+plugins/            spotify  memory  reminders  search  weather  info  youtube  articles  panels  lifeos  _template
 scripts/live_test.py  talk to Gemini Live from your PC, tools routed to the hub
 scripts/profile_session.py  offline /api/session profile (fake Upstash + Gemini, counts round trips, no real calls)
 tests/              pytest suite (external HTTP mocked)
@@ -189,19 +189,18 @@ Device tools (executed on the tablet) are declared in `device_tools.py`.
 | info | get_time |
 | youtube | youtube_play (YouTube Data API v3, needs `YOUTUBE_API_KEY`; embeddable videos only) |
 | articles | find_articles, open_article (needs `SUBSTACK_FEEDS` and/or `TAVILY_API_KEY`) |
-| panels | show_panel, manage_panels; `GET /api/panels`, `POST /api/panels/{id}/check` |
-| display | display(title, html): free-form screen, sanitised and wrapped by the hub (no route, nothing stored) |
+| panels | show_panel (native answer elements, mood-only tint), manage_panels; `GET /api/panels`, `POST /api/panels/{id}/check` |
 | lifeos | lifeos_read (READ ONLY; needs `LIFEOS_URL`, `LIFEOS_EMAIL`, `LIFEOS_PASSWORD`) |
-| device (tablet) | set_timer, cancel_timer, set_volume, set_brightness, open_app, stop_listening, get_device_status, open_url, media_control, close_screen, set_guest_mode |
+| device (tablet) | set_timer, cancel_timer, set_volume, set_brightness, open_app, stop_listening, get_device_status, open_url, media_control, close_screen, set_guest_mode, show_lyrics, set_home |
 
 Tool declarations are sent with every session start, so they are kept short: `tests/test_tool_budget.py` fails if the
-Live `setup` with everything enabled grows beyond 12 KB (currently about 12.0 KB with 42 tools; it was 9.6 KB with 29).
+Live `setup` with everything enabled grows beyond the budget in that file (currently about 13.0 KB with 42 tools after removing `display`; it was 13.7 KB).
 
 ### Guest mode
 
 The tablet sends `X-Frizz-Guest: 1` while guest mode is on. The hub then hides and refuses private tools
 (`memory`, `lifeos`, `manage_panels`, and anything a plugin marks via `guest_blocked`) and adds a note to the
-system prompt. `display` stays available to guests (nothing is stored).
+system prompt. `show_panel` stays available to guests (nothing is stored).
 
 ### LifeOS (read only)
 
@@ -237,23 +236,16 @@ no failover, nothing written to the ledger), so a grounding 429 can no longer pu
 (`YOUTUBE_SEARCH_DAILY`, default 90). On `quotaExceeded` YouTube is switched off until Pacific midnight.
 `videos.list` (embeddable + syndicated check) costs 1 unit from the 10,000/day pool. No scraping.
 
-### Display (free-form screen)
+### Panels (adaptive screen)
 
-`display(title, html)`: the Live model writes a compact body fragment (HTML, inline SVG, `<style>`, CSS animation; under 4 KB is typical, hard
-limit 40 KB) and the hub answers `{"result":{"shown":title},"ui":{"type":"display","title","html":"<!DOCTYPE html>..."}}`. There is no build job,
-no second model call, no saved state and no JavaScript.
-
-* `plugins/display/sanitize.py` rebuilds the fragment from a parse tree (html.parser, stdlib): allowlisted elements and attributes only, SVG with its
-  own allowlist (no `foreignObject`, `image`, `filter`, `script`; `use` and animation only toward `#fragments`, animations may only target plain
-  presentation attributes), images only as small `data:image/...;base64` URIs, a CSS parser for `<style>` and `style=""` (no `url()` except
-  `url(#id)`, no `@import`, `@font-face`, escapes, `expression`, `behavior`), size, depth, element and rule limits. Dangerous elements disappear with
-  their content, harmless unknown wrappers (links, forms, buttons) are unwrapped. The output is escaped by us, never by regex stripping.
-* `plugins/display/style.py` is the house stylesheet and the page wrapper: `<html data-theme="auto">` (the tablet swaps in `light` or `dark`), a CSP
-  meta tag, large type that scales with the screen (`vmin`), neutrals plus one blue accent, no gradients, shadows or glow. Helper classes the model
-  can use (also listed in the system prompt): `big`, `label`, `stat`, `cols`/`cols-2`/`cols-3`, `card`, `row`, `center`, `fig`, `tag`, `bar`, `steps`,
-  `muted accent good warn bad`, SVG fills/strokes (`fill-*`, `stroke-*`, `f1`-`f6`, `s1`-`s6`, `t-mid`), animations (`spin pulse bob`), and CSS
-  variables `--fg --bg --muted --line --card --accent --c1..--c6`. Changing the stylesheet changes every screen without a new APK.
-* An empty fragment, or one that is empty after cleaning, returns an error so the model can retry; over 40 KB returns an error too.
+`show_panel(title?, subtitle?, mood?, sections?)` sends native elements, never HTML or drawings (the old `display` tool is gone). Everything the
+model sends is clamped in `plugins/panels/model.py`: 8 sections, 20 items, 500 chars, https images only. Kinds: text list checklist stats table
+progress timeline steps image bars actions plus `hero` (one large value), `tiles` (a row, e.g. a forecast) and `compare` (2 to 4 options). Sections
+take `width` half|full, items an `icon` (sun cloud rain snow storm fog wind moon); unknown values are dropped. `mood` (neutral warm cool fresh
+sunny calm alert) tints the screen and, unless an `accent` is stored, picks the accent (warm/sunny amber, cool blue, fresh green, calm teal,
+alert rose). Without a title the panel is named after its first section title (else the subtitle, else "Panel"). With only a mood and no
+sections the answer is `{"ui":{"type":"mood","mood":...}}` and nothing is stored. Panels stored before these fields still load unchanged.
+`set_home` (clock, position, weather, greeting, date, pinned, accent, theme, reset) is a device tool: the hub only declares it.
 
 ## Session latency and prefetch
 

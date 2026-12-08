@@ -126,3 +126,80 @@ def test_guest_mode_panels(client):
     j = show(client, headers=G, title="Guest chart", sections=PLAN)
     assert j["ui"]["type"] == "panel"                                          # guests can still SEE a panel...
     assert "Guest chart" not in json.dumps(manage(client, "list"))               # ...but it is never saved
+
+
+# ---- adaptive screen (CONTRACT "Adaptive screen") ----
+def test_new_kinds_width_icon_and_mood_accent():
+    p = sanitize_panel([
+        {"kind": "hero", "title": "Tomorrow", "width": "half", "items": [{"value": "31", "detail": "Sunny", "icon": "sun"}]},
+        {"kind": "tiles", "width": "FULL", "items": [{"title": "Mon", "value": "30", "icon": "RAIN"}, {"title": "Tue", "icon": "tornado"}]},
+        {"kind": "compare", "width": "wide", "columns": ["Camera", "Battery"],
+         "items": [{"title": "A", "value": "$900", "cells": ["50 MP", "5000 mAh"]}, {"title": "B", "value": "$700", "cells": ["12 MP"]}]}],
+        title="Weather", mood="Sunny")
+    h, t, c = p["sections"]
+    assert (h["kind"], h["width"], h["items"][0]["icon"]) == ("hero", "half", "sun")
+    assert t["width"] == "full" and t["items"][0]["icon"] == "rain" and "icon" not in t["items"][1]
+    assert c["kind"] == "compare" and "width" not in c and c["columns"] == ["Camera", "Battery"]
+    assert p["mood"] == "sunny" and p["accent"] == "amber"
+
+
+@pytest.mark.parametrize("mood,accent", [("warm", "amber"), ("sunny", "amber"), ("cool", "blue"), ("fresh", "green"),
+                                         ("calm", "teal"), ("alert", "rose"), ("neutral", "blue"), ("purple", "blue"), ("", "blue")])
+def test_accent_derived_from_mood(mood, accent):
+    p = sanitize_panel([{"kind": "text", "text": "x"}], "T", mood=mood)
+    assert p["accent"] == accent and p["mood"] == (mood if mood in ("warm", "sunny", "cool", "fresh", "calm", "alert", "neutral") else "neutral")
+
+
+def test_explicit_accent_wins_and_old_stored_panels_stay_valid():
+    assert sanitize_panel([{"kind": "text", "text": "x"}], "T", accent="violet", mood="warm")["accent"] == "violet"
+    old = {"id": "trip", "title": "Trip", "subtitle": "s", "accent": "teal", "sections": [{"kind": "list", "items": [{"title": "a", "done": True}]}]}
+    p = sanitize_panel(old)
+    assert p["id"] == "trip" and p["accent"] == "teal" and p["mood"] == "neutral" and p["sections"][0]["items"][0]["done"] is True
+    assert sanitize_panel(p) == p                                                  # idempotent
+
+
+def test_untitled_panel_is_named_after_first_section():
+    a = sanitize_panel([{"kind": "text", "text": "x"}, {"kind": "list", "title": "Pancakes", "items": ["a"]}])
+    b = sanitize_panel([{"kind": "list", "title": "Phones", "items": ["a"]}])
+    c = sanitize_panel([{"kind": "text", "text": "x"}], subtitle="Just a note")
+    d = sanitize_panel([{"kind": "text", "text": "x"}])
+    assert (a["title"], a["id"]) == ("Pancakes", "pancakes") and b["id"] == "phones" and c["title"] == "Just a note" and d["title"] == "Panel"
+
+
+def test_show_panel_without_title_and_mood_only(client):
+    j = show(client, mood="cool", sections=[{"kind": "hero", "title": "Rain tomorrow", "items": [{"value": "18", "icon": "rain"}]}])
+    assert j["ui"]["panel"]["id"] == "rain-tomorrow" and j["ui"]["panel"]["accent"] == "blue"
+    j2 = show(client, mood="fresh", sections=[{"kind": "text", "title": "Other", "text": "x"}])
+    assert [p for p in manage(client, "list")["result"]["recent"]] == ["Other", "Rain tomorrow"]   # no "Panel" collision
+    for args in ({"mood": "calm"}, {"mood": "calm", "sections": []}):
+        m = show(client, **args)
+        assert m == {"result": {"mood": "calm"}, "ui": {"type": "mood", "mood": "calm"}}
+    assert manage(client, "list")["result"]["recent"] == ["Other", "Rain tomorrow"]   # mood only stores nothing
+    assert "error" in show(client, mood="neutral") and "error" in show(client, mood="bogus") and "error" in show(client)
+    assert j2["ui"]["panel"]["mood"] == "fresh"
+
+
+def test_show_panel_declaration_has_no_accent_and_nothing_required(client):
+    import registry
+    t = next(t for t in registry.get_registry().all_tools(False) if t["name"] == "show_panel")
+    props = t["parameters"]["properties"]
+    assert "accent" not in props and not t["parameters"].get("required") and "mood" in props
+    sec = props["sections"]["items"]["properties"]
+    assert {"hero", "tiles", "compare"} <= set(sec["kind"]["enum"]) and sec["width"]["enum"] == ["half", "full"]
+    assert "icon" in sec["items"]["items"]["properties"]
+
+
+def test_prompt_snippet_has_no_drawing_language():
+    import asyncio
+    from ctx import make_ctx
+    from plugins.panels import Plugin
+    s = asyncio.run(Plugin().system_prompt_snippet(make_ctx()))
+    for w in ("display", "svg", "html", "draw"):
+        assert w not in s.lower()
+    for w in ("set_home", "hero", "compare", "timeline", "never read"):
+        assert w in s
+
+
+def test_item_text_label_name_fall_back_to_title():
+    p = sanitize_panel([{"kind": "checklist", "items": [{"text": "flour"}, {"label": "milk"}, {"name": "egg"}, {"title": "salt", "text": "x"}]}], "T")
+    assert [i["title"] for i in p["sections"][0]["items"]] == ["flour", "milk", "egg", "salt"]

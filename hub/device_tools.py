@@ -63,4 +63,14 @@ DEVICE_TOOLS: list[dict] = [
         "description": "Show or hide lyrics of the playing song.",
         "parameters": {"type": "object", "properties": {"on": {"type": "boolean"}}, "required": ["on"]},
     },
+    {
+        "name": "set_home",
+        "description": "Change how the home screen looks; only named fields change. reset restores defaults.",
+        "parameters": {"type": "object", "properties": {
+            "clock": {"type": "string", "enum": ["small", "normal", "large", "hidden", "smaller", "larger"]},
+            "position": {"type": "string", "enum": ["left", "center", "right"]},
+            "weather": {"type": "boolean"}, "greeting": {"type": "boolean"}, "date": {"type": "boolean"}, "pinned": {"type": "boolean"},
+            "accent": {"type": "string", "enum": ["default", "teal", "green", "blue", "amber", "red"]},
+            "theme": {"type": "string", "enum": ["dark", "light", "system"]}, "reset": {"type": "boolean"}}},
+    },
 ]

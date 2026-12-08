@@ -1,9 +1,8 @@
-"""panels: simple structured screens (plans, comparisons, recipes, checklists...) shown natively on the tablet.
+"""panels: native answer elements (weather, comparisons, recipes, schedules, numbers...) shown on the tablet's normal screen.
 
-show_panel creates or replaces a panel (same title = same panel, so Frizz can UPDATE it as the talk evolves),
-manage_panels lists/opens/pins/unpins/deletes. Recent and pinned panels persist in the store. Routes:
+show_panel creates or replaces a panel (same title = same panel, so Frizz can UPDATE it as the talk evolves); with only a mood it just
+tints the screen. manage_panels lists/opens/pins/unpins/deletes. Recent and pinned panels persist in the store. Routes:
 GET /api/panels -> {"pinned":[Panel]} (home screen), POST /api/panels/{id}/check (checklist ticks).
-Free-form visuals (diagrams, pictures, animation) use the `display` tool instead (plugins/display).
 """
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ import store as store_mod
 from auth import require_key
 from registry import BasePlugin
 
-from .model import ACCENTS, KINDS, PanelError, sanitize_panel
+from .model import ICONS, KINDS, MOODS, WIDTHS, PanelError, clean_mood, sanitize_panel
 
 KEY = "panels:v1"
 MAX_RECENT, MAX_PINNED = 10, 6
@@ -86,26 +85,24 @@ async def check(pid: str, request: Request, body: dict = Body(default={})):
 ITEM_SCHEMA = {"type": "object", "properties": {
     "title": {"type": "string"}, "detail": {"type": "string"}, "value": {"type": "string"}, "number": {"type": "number"},
     "max": {"type": "number"}, "done": {"type": "boolean"}, "cells": {"type": "array", "items": {"type": "string"}},
-    "say": {"type": "string"}}}
+    "icon": {"type": "string", "enum": list(ICONS)}, "say": {"type": "string"}}}
 
 
 class Plugin(BasePlugin):
     name = "panels"
-    description = "Show generated info panels."
+    description = "Show answers as native screen elements."
     router = router
     guest_blocked = {"manage_panels"}
     tools = [
         {
             "name": "show_panel",
-            "description": "Show a data panel (same title replaces it): plans, comparisons, recipes, checklists, trackers.",
+            "description": "Put the answer on screen as elements; same title replaces. Only mood: just tints the screen.",
             "parameters": {"type": "object", "properties": {
-                "title": {"type": "string"}, "subtitle": {"type": "string"},
-                "accent": {"type": "string", "enum": list(ACCENTS)},
+                "title": {"type": "string"}, "subtitle": {"type": "string"}, "mood": {"type": "string", "enum": list(MOODS)},
                 "sections": {"type": "array", "items": {"type": "object", "properties": {
                     "kind": {"type": "string", "enum": list(KINDS)}, "title": {"type": "string"}, "text": {"type": "string"},
-                    "image": {"type": "string"}, "columns": {"type": "array", "items": {"type": "string"}},
-                    "items": {"type": "array", "items": ITEM_SCHEMA}}}}},
-                "required": ["title", "sections"]},
+                    "width": {"type": "string", "enum": list(WIDTHS)}, "image": {"type": "string"},
+                    "columns": {"type": "array", "items": {"type": "string"}}, "items": {"type": "array", "items": ITEM_SCHEMA}}}}}},
         },
         {
             "name": "manage_panels",
@@ -117,16 +114,23 @@ class Plugin(BasePlugin):
     ]
 
     async def system_prompt_snippet(self, ctx):
-        s = ("Screens: when something is easier to see than hear (plans, comparisons, recipes, itineraries, checklists, trackers) use "
-             "show_panel and speak only a short summary; update it with the SAME title as the talk evolves. show_panel is for structured "
-             "info to keep (tickable checklists); use display for pictures, diagrams and anything free-form.")
+        s = ("Screen: for answers with parts, numbers, steps, options or times also call show_panel (after any lookup tool, real data only, "
+             "never invented numbers); say a brief summary, never read the panel aloud. Items always use title/value/detail. "
+             "Weather: hero (value = temperature, title = caption, icon) + tiles (one per day, icon). Choosing between things: ONE compare "
+             "section, each item = an option (title, value = headline, cells = its points, in the order of columns = point names). Recipe: "
+             "checklist (ingredients) + steps. Schedule: timeline. Numbers: stats or bars. Pick a mood that fits the topic (sunny, cool, warm, "
+             "fresh, calm, alert). Not for one-line facts, small talk, timers, music, video. Same title updates it; only a mood just tints. To change how the screen looks (clock, weather, colours, theme) call set_home.")
         return s if ctx.guest else s + " manage_panels saves or removes panels."
 
     async def call(self, name, args, ctx):
         store = ctx.store
         if name == "show_panel":
+            mood = clean_mood(args.get("mood"))
+            secs = args.get("sections")
+            if mood != "neutral" and (secs is None or secs == [] or secs == "" or secs == {}):
+                return {"result": {"mood": mood}, "ui": {"type": "mood", "mood": mood}}
             try:
-                panel = sanitize_panel(args.get("sections"), args.get("title", ""), args.get("subtitle", ""), args.get("accent", ""))
+                panel = sanitize_panel(secs, args.get("title", ""), args.get("subtitle", ""), args.get("accent", ""), mood)
             except PanelError as e:
                 return {"error": str(e)}
             if not ctx.guest:  # guests leave no trace

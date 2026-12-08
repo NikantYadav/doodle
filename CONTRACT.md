@@ -63,6 +63,24 @@ Device result shape: `{"ok":true, ...}` / `{"ok":false,"error":"..."}`.
 Tablet polls every 30 s. Returns `{"events":[{"id","type":"reminder","text","at"}], "now": epoch_ms}`
 for due reminders. Tablet speaks/rings them.
 
+### LifeOS: unasked reminders and "today" (opt-in by the tablet)
+The tablet owns the settings (Settings > LifeOS) and sends them with every poll:
+`&nudges=0|1&today=0|1&blocks=all|key|off&headsup=0|1&morning=HH:MM|off&checkins=HH:MM,...|off&quiet=HH:MM-HH:MM|off`
+Without `nudges=1` or `today=1` the hub does not read LifeOS and adds nothing, so an older APK is unaffected. A missing or
+unreadable value means the default (`all`, `1`, `08:35`, `14:00,20:30`, `00:45-08:15`). `quiet` holds back block starts and
+heads-ups only, never the brief or check-ins. With `X-Frizz-Guest` nothing is added.
+
+- `nudges=1`: events `{"id":"lifeos:...","type":"lifeos","text","at"}` (block starts, travel heads-ups, morning brief, "still left
+  today"). They ignore `since`: an event stays listed from `at` until its grace period ends (blocks 10 min, brief and check-ins
+  60 min), so the tablet MUST drop ids it has already handled.
+- Response `"lifeos": {"status":"ok"|"off"|"error"}` ("off" = not set up on the hub). With `today=1` and status ok also
+  `"date":"YYYY-MM-DD","blocks":[[epoch_ms,"title"]],"left":["..."],"tasks":N` (blocks of yesterday to tomorrow).
+
+Tablet: one card and chime for all events of a poll; voice, chime only or silent as set (by default only a chime while music or
+video plays); never a full-screen alert. Events wait while a conversation runs; they are dropped in guest mode, and those due
+before guest mode was switched off are not read out afterwards. The home screen shows now / next / left, picking the block with
+the tablet's own clock, and hides it in guest mode or when the data is more than 6 h old.
+
 ## Gemini key pool (multi-key rotation, per-model fallback)
 The hub can hold several Gemini API keys (`GEMINI_API_KEYS`) and several models. Gemini free-tier quotas are per
 (project, model), so the hub rotates over **(key, model) pairs**: for the preferred model it picks the least-utilised usable key;

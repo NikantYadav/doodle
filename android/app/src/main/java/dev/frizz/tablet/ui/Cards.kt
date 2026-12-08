@@ -11,6 +11,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -59,15 +60,15 @@ import dev.frizz.tablet.service.TimerInfo
 import kotlinx.coroutines.delay
 import java.util.Locale
 
-/** Frosted glass panel: translucent fill + hairline border (+ soft shadow in the light theme). */
+/** Quiet solid surface. No border, no translucency; in the light theme a barely visible soft shadow separates it from the page. */
 @Composable
 fun Glass(modifier: Modifier = Modifier, corner: Dp = 28.dp, content: @Composable BoxScope.() -> Unit) {
     val pal = LocalPalette.current
     val shape = RoundedCornerShape(corner)
     Box(
         modifier
-            .then(if (pal.isLight) Modifier.shadow(18.dp, shape, ambientColor = pal.shadow.copy(alpha = 0.18f), spotColor = pal.shadow.copy(alpha = 0.22f)) else Modifier)
-            .clip(shape).background(pal.glass).border(1.dp, pal.glassBorder, shape),
+            .then(if (pal.isLight) Modifier.shadow(3.dp, shape, ambientColor = pal.shadow.copy(alpha = 0.10f), spotColor = pal.shadow.copy(alpha = 0.10f)) else Modifier)
+            .clip(shape).background(pal.glass),
         content = content,
     )
 }
@@ -85,7 +86,7 @@ fun rememberAlbumTint(url: String?): State<Color?> {
             if (bmp != null) {
                 val px = IntArray(bmp.width * bmp.height)
                 bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-                value = DominantColor.fromPixels(px)?.let { Color(0xFF000000.toInt() or it) }
+                value = DominantColor.fromPixels(px)?.let { DominantColor.subdue(it) }?.let { Color(0xFF000000.toInt() or it) }
             }
         } catch (_: Exception) {}
     }
@@ -102,6 +103,10 @@ fun CardSlot(card: UiCard?, modifier: Modifier = Modifier, large: Boolean = fals
     ) { c -> if (c != null) UiCardView(c, large = large) else Spacer(Modifier.height(0.dp)) }
 }
 
+/** "2. Some title - Site" -> "open number 2"; null for rows that are not numbered results. */
+fun listRowSay(item: String): String? =
+    Regex("^\\s*(\\d{1,2})\\.\\s+\\S").find(item)?.groupValues?.get(1)?.let { "open number $it" }
+
 @Composable
 fun UiCardView(card: UiCard, modifier: Modifier = Modifier, large: Boolean = false) {
     val pal = LocalPalette.current
@@ -113,10 +118,16 @@ fun UiCardView(card: UiCard, modifier: Modifier = Modifier, large: Boolean = fal
                 if (!card.subtitle.isNullOrBlank()) Text(card.subtitle, fontSize = 18.sp, color = pal.textDim)
                 Spacer(Modifier.height(4.dp))
                 card.items.take(7).forEachIndexed { i, it ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Rows of a find_articles list ("2. Title - Publication") are tappable: "open number 2" goes to Frizz.
+                    val say = listRowSay(it)
+                    Row(
+                        Modifier.fillMaxWidth().then(if (say != null) Modifier.clip(RoundedCornerShape(14.dp)).clickable { dev.frizz.tablet.service.UiBus.handler?.say(say) }.padding(vertical = 8.dp) else Modifier),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(pal.accent))
                         Spacer(Modifier.width(16.dp))
-                        Text(it, fontSize = 22.sp, color = pal.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(it, fontSize = 22.sp, color = pal.text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        if (say != null) { Spacer(Modifier.width(12.dp)); Text("›", fontSize = 30.sp, color = pal.textDim) }
                     }
                 }
             }
@@ -138,17 +149,15 @@ fun NowPlayingCard(card: UiCard, modifier: Modifier = Modifier, art: Dp) {
         Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
             val shape = RoundedCornerShape(art * 0.14f)
             val artMod = Modifier.size(art)
-                .shadow(if (art > 120.dp) 28.dp else 14.dp, shape, ambientColor = Color.Black.copy(0.5f), spotColor = Color.Black.copy(0.6f))
-                .clip(shape)
+                                .clip(shape)
             if (!card.image.isNullOrBlank()) {
                 AsyncImage(model = card.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = artMod)
             } else {
-                Box(artMod.background(Brush.linearGradient(listOf(pal.orbCore.getValue(dev.frizz.tablet.service.Phase.IDLE), pal.orbCore.getValue(dev.frizz.tablet.service.Phase.SPEAKING)))),
-                    contentAlignment = Alignment.Center) { NoteGlyph(Color.White.copy(0.9f), art * 0.5f) }
+                Box(artMod.background(pal.control), contentAlignment = Alignment.Center) { NoteGlyph(pal.textDim, art * 0.5f) }
             }
             Spacer(Modifier.width(24.dp))
             Column(Modifier.weight(1f)) {
-                Text("NOW PLAYING", fontSize = 13.sp, color = pal.accent, letterSpacing = 2.4.sp, fontWeight = FontWeight.SemiBold)
+                Text("Now playing", fontSize = 16.sp, color = pal.accent, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(6.dp))
                 Text(card.title.orEmpty(), fontSize = if (art > 120.dp) 34.sp else 24.sp, fontWeight = FontWeight.SemiBold, color = pal.text,
                     maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = if (art > 120.dp) 40.sp else 30.sp)
@@ -194,7 +203,7 @@ fun TimerCard(t: TimerInfo, modifier: Modifier = Modifier, ring: Dp = 176.dp) {
             }
             Spacer(Modifier.width(24.dp))
             Column(Modifier.weight(1f)) {
-                Text("TIMER", fontSize = 13.sp, color = c, letterSpacing = 2.4.sp, fontWeight = FontWeight.SemiBold)
+                Text("Timer", fontSize = 16.sp, color = c, fontWeight = FontWeight.Medium)
                 Text(t.label.ifBlank { "Countdown" }, fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = pal.text,
                     maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
             }

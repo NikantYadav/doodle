@@ -57,6 +57,10 @@ object LiveMessages {
         }.toString()
     }
 
+    /** One place to change if a model family wants `clientContent` turns instead: https://ai.google.dev/api/live (realtimeInput.text). */
+    fun buildText(text: String): String =
+        buildJsonObject { putJsonObject("realtimeInput") { put("text", text) } }.toString()
+
     fun buildAudioStreamEnd(): String =
         buildJsonObject { putJsonObject("realtimeInput") { put("audioStreamEnd", true) } }.toString()
 

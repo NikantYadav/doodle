@@ -16,24 +16,19 @@ data class Settings(
     /** 0..1, 0.5 = detection threshold as shipped with the model; higher = more detections and more false alarms. */
     val wakeSensitivity: Float = WakeSensitivity.DEFAULT,
     val muteWhileSpeaking: Boolean = true,
-    val nightDim: Boolean = true,
     val idleTimeoutSec: Int = 12,
     /** "dark" (default), "light" or "system". */
     val theme: String = THEME_DARK,
-    /** Night mode window (local hours, start inclusive, end exclusive; wraps midnight). */
-    val nightStartHour: Int = 22,
-    val nightEndHour: Int = 7,
     val use24h: Boolean = true,
+    /** Guest mode: no memory / LifeOS / pinned items; sent as X-Frizz-Guest on every hub request. */
+    val guestMode: Boolean = false,
+    /** "lower" (default), "pause" or "none": what happens to music while talking to Frizz. */
+    val duckMode: String = "lower",
+    /** Reader body text size in sp. */
+    val readerTextSp: Int = 22,
 ) {
     val configured: Boolean get() = hubUrl.isNotBlank() && deviceKey.isNotBlank()
     val wakeWordEnabled: Boolean get() = wakeWord != WakeModels.OFF
-
-    /** True when [hour] (0..23) is inside the night window. */
-    fun isNightHour(hour: Int): Boolean = when {
-        nightStartHour == nightEndHour -> false
-        nightStartHour < nightEndHour -> hour in nightStartHour until nightEndHour
-        else -> hour >= nightStartHour || hour < nightEndHour
-    }
 
     companion object {
         const val THEME_DARK = "dark"
@@ -47,7 +42,7 @@ class SettingsStore private constructor(ctx: Context) {
     private val prefs: SharedPreferences = ctx.applicationContext.getSharedPreferences("frizz", Context.MODE_PRIVATE)
     init {
         // Leftovers of the Porcupine era (the access key is a credential, so do not keep it around).
-        prefs.edit().remove("picovoiceKey").remove("keyword").remove("sensitivity").apply()
+        prefs.edit().remove("nightDim").remove("nightStartHour").remove("nightEndHour").remove("picovoiceKey").remove("keyword").remove("sensitivity").apply()
     }
 
     private val _flow = MutableStateFlow(load())
@@ -60,13 +55,13 @@ class SettingsStore private constructor(ctx: Context) {
         wakeWord = WakeModels.normalizeId(prefs.getString("wakeWord", WakeModels.DEFAULT) ?: WakeModels.DEFAULT),
         wakeSensitivity = prefs.getFloat("wakeSensitivity", WakeSensitivity.DEFAULT).coerceIn(0f, 1f),
         muteWhileSpeaking = prefs.getBoolean("muteWhileSpeaking", true),
-        nightDim = prefs.getBoolean("nightDim", true),
         idleTimeoutSec = prefs.getInt("idleTimeoutSec", 12),
         theme = (prefs.getString("theme", Settings.THEME_DARK) ?: Settings.THEME_DARK)
             .takeIf { it in listOf(Settings.THEME_DARK, Settings.THEME_LIGHT, Settings.THEME_SYSTEM) } ?: Settings.THEME_DARK,
-        nightStartHour = prefs.getInt("nightStartHour", 22).coerceIn(0, 23),
-        nightEndHour = prefs.getInt("nightEndHour", 7).coerceIn(0, 23),
         use24h = prefs.getBoolean("use24h", true),
+        guestMode = prefs.getBoolean("guestMode", false),
+        duckMode = prefs.getString("duckMode", "lower") ?: "lower",
+        readerTextSp = prefs.getInt("readerTextSp", 22).coerceIn(16, 40),
     )
 
     fun save(s: Settings) {
@@ -76,12 +71,12 @@ class SettingsStore private constructor(ctx: Context) {
             .putString("wakeWord", s.wakeWord)
             .putFloat("wakeSensitivity", s.wakeSensitivity)
             .putBoolean("muteWhileSpeaking", s.muteWhileSpeaking)
-            .putBoolean("nightDim", s.nightDim)
             .putInt("idleTimeoutSec", s.idleTimeoutSec)
             .putString("theme", s.theme)
-            .putInt("nightStartHour", s.nightStartHour)
-            .putInt("nightEndHour", s.nightEndHour)
             .putBoolean("use24h", s.use24h)
+            .putBoolean("guestMode", s.guestMode)
+            .putString("duckMode", s.duckMode)
+            .putInt("readerTextSp", s.readerTextSp.coerceIn(16, 40))
             .apply()
         _flow.value = load()
     }

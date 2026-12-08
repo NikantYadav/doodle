@@ -45,10 +45,8 @@ data class UiCard(
     val text: String? = null,
     /** panel */
     val panel: Panel? = null,
-    /** app: id, emoji and build status (building|ready|failed). */
-    val appId: String? = null,
-    val emoji: String? = null,
-    val status: String? = null,
+    /** display: a complete HTML document (theme still "auto"); rendered by the display screen. */
+    val html: String? = null,
 )
 
 data class ToolResult(
@@ -111,10 +109,10 @@ object HubParsing {
                 val p = PanelParsing.parse(o["panel"])
                 if (p != null) base.copy(panel = p, title = base.title ?: p.title) else base.copy(type = "text")
             }
-            "app" -> {
-                val id = str(o, "app_id") ?: str(o, "id")
-                if (id != null) base.copy(appId = id, emoji = str(o, "emoji"), status = str(o, "status") ?: "ready")
-                else base.copy(type = "text")
+            "display" -> {
+                val html = str(o, "html")
+                if (dev.frizz.tablet.display.DisplayLogic.usable(html)) base.copy(html = html)
+                else base.copy(type = "text")   // empty or oversized html: a text card with the title
             }
             else -> base
         }

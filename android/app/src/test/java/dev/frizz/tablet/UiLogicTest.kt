@@ -15,18 +15,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UiLogicTest {
-    @Test fun nightWindowWrapsMidnight() {
-        val s = Settings(nightStartHour = 22, nightEndHour = 7)
-        assertTrue(s.isNightHour(22)); assertTrue(s.isNightHour(23)); assertTrue(s.isNightHour(0)); assertTrue(s.isNightHour(6))
-        assertFalse(s.isNightHour(7)); assertFalse(s.isNightHour(12)); assertFalse(s.isNightHour(21))
-        val day = Settings(nightStartHour = 1, nightEndHour = 5)
-        assertTrue(day.isNightHour(1)); assertFalse(day.isNightHour(5))
-        assertFalse(Settings(nightStartHour = 3, nightEndHour = 3).isNightHour(3))
-    }
-
-    @Test fun defaultsAreDarkThemeAndNight22to7() {
+    @Test fun defaultsAreDarkTheme() {
         val s = Settings()
-        assertEquals(Settings.THEME_DARK, s.theme); assertEquals(22, s.nightStartHour); assertEquals(7, s.nightEndHour)
+        assertEquals(Settings.THEME_DARK, s.theme)
     }
 
     @Test fun weatherParsing() {

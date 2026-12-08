@@ -39,8 +39,8 @@ private fun DrawScope.sun(c: Offset, r: Float, color: Color) {
 fun WeatherIcon(kind: Kind, size: Dp, modifier: Modifier = Modifier) {
     val pal = LocalPalette.current
     val sunC = if (pal.isLight) Color(0xFFF2A516) else Color(0xFFFFC857)
-    val cloudC = if (pal.isLight) Color(0xFF8C93AB) else Color(0xFFD5DAEA)
-    val dropC = if (pal.isLight) Color(0xFF3F7FD8) else Color(0xFF7CC4FF)
+    val cloudC = if (pal.isLight) Color(0xFF8A9696) else Color(0xFFCDD4D3)
+    val dropC = if (pal.isLight) Color(0xFF3C7A99) else Color(0xFF6FA8C4)
     Canvas(modifier.size(size)) {
         val s = this.size.minDimension
         when (kind) {

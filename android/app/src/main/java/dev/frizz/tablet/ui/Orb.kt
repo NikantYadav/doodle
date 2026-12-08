@@ -101,18 +101,18 @@ fun Orb(
             Modifier.size(size).drawWithCache {
                 val c = Offset(this.size.width / 2, this.size.height / 2)
                 val r = this.size.minDimension / 2
-                val glowA = if (pal.isLight) 0.55f else 0.5f
+                val glowA = if (pal.isLight) 0.22f else 0.16f
                 val glowBrush = Brush.radialGradient(
                     listOf(glow.copy(alpha = glowA), glow.copy(alpha = glowA * 0.35f), Color.Transparent), c, r,
                 )
+                // one hue per state, soft shading only: a slightly lighter centre toward the top-left, a slightly deeper edge
                 val body = Brush.radialGradient(
-                    0f to Color.White.copy(alpha = if (pal.isLight) 0.95f else 0.85f),
-                    0.35f to core.copy(alpha = 0.95f),
-                    1f to glow.copy(alpha = 0.9f),
-                    center = Offset(c.x - r * 0.12f, c.y - r * 0.16f), radius = r * 0.62f,
+                    0f to lerpColor(core, Color.White, 0.10f),
+                    1f to lerpColor(core, glow, 0.35f),
+                    center = Offset(c.x - r * 0.10f, c.y - r * 0.12f), radius = r * 0.62f,
                 )
                 val backBrush = Brush.radialGradient(
-                    listOf(glow.copy(alpha = 0.55f), core.copy(alpha = 0.25f)), c, r * 0.7f,
+                    listOf(glow.copy(alpha = 0.30f), core.copy(alpha = 0.12f)), c, r * 0.7f,
                 )
                 val arcStroke = Stroke(r * 0.035f, cap = StrokeCap.Round)
                 val arcColor = core.copy(alpha = 0.9f)
@@ -133,8 +133,6 @@ fun Orb(
                     drawPath(sim.back, backBrush)
                     buildBlob(sim, sim.path, c.x, c.y, baseMain, amp, t, 1f)
                     drawPath(sim.path, body)
-                    // specular
-                    drawCircle(Color.White.copy(alpha = if (pal.isLight) 0.55f else 0.28f), baseMain * 0.32f, Offset(c.x - baseMain * 0.3f, c.y - baseMain * 0.38f))
                     if (ph == Phase.THINKING || ph == Phase.CONNECTING) {
                         drawArc(arcColor, sim.spin, 110f, false, arcTl, arcSize, style = arcStroke)
                         drawArc(arcColor.copy(alpha = 0.4f), sim.spin + 180f, 60f, false, arcTl, arcSize, style = arcStroke)

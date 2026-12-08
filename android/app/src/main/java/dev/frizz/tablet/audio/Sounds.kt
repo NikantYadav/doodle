@@ -15,6 +15,11 @@ import kotlin.math.sin
 
 /** Generated chimes (no asset files), alarm ringtone and Android TextToSpeech. */
 class Sounds(private val ctx: Context) {
+    companion object {
+        /** Playback length of a chime (2 x 110 ms) plus start-up slack; the mic frames in this window are silenced. */
+        const val CHIME_MS = 2 * 110L + 180L
+    }
+
     private var ringtone: Ringtone? = null
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
@@ -56,7 +61,7 @@ class Sounds(private val ctx: Context) {
     fun stopSpeaking() { tts?.stop(); speaking = false }
 
     /** Short two-note chime. [up] = rising (wake/reminder), falling = session end. */
-    fun chime(up: Boolean = true) {
+    fun chime(up: Boolean = true): Long {
         Thread {
             try {
                 val rate = 24_000
@@ -86,6 +91,7 @@ class Sounds(private val ctx: Context) {
                 t.release()
             } catch (e: Exception) { Log.w("Sounds", "chime failed", e) }
         }.start()
+        return CHIME_MS
     }
 
     fun startAlarm() {

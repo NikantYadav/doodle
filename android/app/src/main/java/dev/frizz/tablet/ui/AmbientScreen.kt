@@ -103,48 +103,38 @@ private fun Modifier.burnInDrift(minute: ZonedDateTime): Modifier {
 fun AmbientScreen(
     state: UiState,
     settings: Settings,
-    /** Night mode in its minimal form (dim clock only). */
-    minimal: Boolean,
-    /** Inside the night window but woken by a tap: normal UI, extra dimmed. */
-    nightAwake: Boolean,
     onTap: () -> Unit,
     onOpenSettings: () -> Unit,
     onDismissAlarm: () -> Unit,
-    onNightWake: () -> Unit,
 ) {
     val pal = LocalPalette.current
     val minute by rememberMinute()
     val alertShown = state.alarmRinging || state.reminder != null
     val converse = state.phase != Phase.IDLE
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(if (minimal) Color.Black else pal.bg)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(pal.bg)) {
         val landscape = maxWidth > maxHeight
-        if (minimal) {
-            NightClock(minute, settings, state, onNightWake)
-        } else {
-            val np = state.card?.takeIf { it.type == "now_playing" }
-            val tint by rememberAlbumTint(np?.image)
-            AuroraBackground(moodOf(state.phase), tint = if (!converse && np != null) tint else null, animate = true)
+        val np = state.card?.takeIf { it.type == "now_playing" }
+        val tint by rememberAlbumTint(np?.image)
+        AuroraBackground(moodOf(state.phase), tint = if (!converse && np != null) tint else null, animate = true)
 
-            Column(Modifier.fillMaxSize()) {
-                StatusRow(state, onOpenSettings)
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    AnimatedContent(
-                        targetState = converse,
-                        transitionSpec = { fadeIn(tween(500)) togetherWith fadeOut(tween(350)) },
-                        label = "mode",
-                    ) { talking ->
-                        if (talking) {
-                            if (landscape) ConversationLandscape(state, settings, minute, onTap, onOpenSettings)
-                            else ConversationPortrait(state, settings, minute, onTap, onOpenSettings)
-                        } else {
-                            if (landscape) HomeLandscape(state, settings, minute, onTap, onOpenSettings)
-                            else HomePortrait(state, settings, minute, onTap, onOpenSettings)
-                        }
+        Column(Modifier.fillMaxSize()) {
+            StatusRow(state, onOpenSettings)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                AnimatedContent(
+                    targetState = converse,
+                    transitionSpec = { fadeIn(tween(500)) togetherWith fadeOut(tween(350)) },
+                    label = "mode",
+                ) { talking ->
+                    if (talking) {
+                        if (landscape) ConversationLandscape(state, settings, minute, onTap, onOpenSettings)
+                        else ConversationPortrait(state, settings, minute, onTap, onOpenSettings)
+                    } else {
+                        if (landscape) HomeLandscape(state, settings, minute, onTap, onOpenSettings)
+                        else HomePortrait(state, settings, minute, onTap, onOpenSettings)
                     }
                 }
             }
-            if (nightAwake) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)))
         }
 
         AnimatedVisibility(alertShown, enter = fadeIn(tween(350)), exit = fadeOut(tween(300))) {
@@ -222,6 +212,8 @@ private fun HomeLandscape(state: UiState, settings: Settings, minute: ZonedDateT
     Row(Modifier.fillMaxSize().padding(horizontal = 72.dp, vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(56.dp)) {
         Column(Modifier.weight(1.2f).fillMaxSize(), verticalArrangement = Arrangement.Center) {
             ClockBlock(minute, settings, clockSize = 224, center = false)
+            Spacer(Modifier.height(28.dp))
+            PinnedRow(state)
         }
         Column(Modifier.width(440.dp).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
             OrbButton(state, 200, onTap, onLong)
@@ -241,6 +233,8 @@ private fun HomePortrait(state: UiState, settings: Settings, minute: ZonedDateTi
         Spacer(Modifier.height(24.dp))
         state.weather?.let { WeatherGlance(it, compact = true) }
         Spacer(Modifier.weight(1f))
+        PinnedRow(state, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(if (state.pinnedPanels.isEmpty()) 0.dp else 16.dp))
         OrbButton(state, 232, onTap, onLong)
         Text(phaseLabel(state), fontSize = 22.sp, color = pal.textDim, textAlign = TextAlign.Center, maxLines = 2, modifier = Modifier.padding(top = 8.dp))
         Spacer(Modifier.height(28.dp))
@@ -308,7 +302,7 @@ private fun ConversationPortrait(state: UiState, settings: Settings, minute: Zon
     }
 }
 
-// ---- status row / night / alert ------------------------------------------------------------------------
+// ---- status row / alert ------------------------------------------------------------------------
 
 @Composable
 private fun rememberBattery(): Pair<Int, Boolean> {
@@ -351,6 +345,10 @@ private fun StatusRow(state: UiState, onOpenSettings: () -> Unit) {
             Spacer(Modifier.width(28.dp))
             Text("$battery%", fontSize = 16.sp, color = if (battery <= 15) pal.danger else pal.textDim, fontWeight = FontWeight.Medium)
         }
+        if (state.guest) {
+            Spacer(Modifier.width(28.dp))
+            GuestChip()
+        }
         if (state.status.isNotBlank()) {
             Spacer(Modifier.width(28.dp))
             Text(state.status, fontSize = 15.sp, color = pal.warn, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -364,29 +362,11 @@ private fun StatusRow(state: UiState, onOpenSettings: () -> Unit) {
 }
 
 @Composable
-private fun NightClock(minute: ZonedDateTime, settings: Settings, state: UiState, onWake: () -> Unit) {
-    val ink = NightInk
-    Box(
-        Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onWake),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(Modifier.burnInDrift(minute), horizontalAlignment = Alignment.CenterHorizontally) {
-            BigClock(clockChars(minute, settings.use24h), 150.sp, ink.copy(alpha = 0.55f), FontWeight.ExtraLight)
-            Text(minute.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.getDefault())), fontSize = 24.sp, color = ink.copy(alpha = 0.32f), fontWeight = FontWeight.Light)
-            state.timers.firstOrNull()?.let {
-                val left = ((it.endAtMs - minute.toInstant().toEpochMilli()) / 60000).coerceAtLeast(0)
-                Text("Timer ${left + 1} min", fontSize = 20.sp, color = ink.copy(alpha = 0.4f), modifier = Modifier.padding(top = 12.dp))
-            }
-        }
-    }
-}
-
-@Composable
 private fun AlertOverlay(title: String, text: String, onDismiss: () -> Unit) {
     val pal = LocalPalette.current
     val inf = rememberInfiniteTransition(label = "alert")
     val pulse by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(2200), RepeatMode.Restart), label = "pulse")
-    val scrim = if (pal.isLight) Color(0xFAF7F2EA) else Color(0xFA05060A)
+    val scrim = if (pal.isLight) Color(0xFAF1F3F2) else Color(0xFA0D0F10)
     Box(
         Modifier.fillMaxSize().background(scrim).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
         contentAlignment = Alignment.Center,
@@ -407,7 +387,25 @@ private fun AlertOverlay(title: String, text: String, onDismiss: () -> Unit) {
             Box(
                 Modifier.height(72.dp).width(260.dp).clip(RoundedCornerShape(36.dp)).background(pal.warn).clickable(onClick = onDismiss),
                 contentAlignment = Alignment.Center,
-            ) { Text("Dismiss", fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = if (pal.isLight) Color.White else Color(0xFF1A1206)) }
+            ) { Text("Dismiss", fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = if (pal.isLight) Color.White else Color(0xFF14100A)) }
         }
+    }
+}
+
+/** Small "Guest" indicator of the status row. */
+@Composable
+private fun GuestChip() {
+    val pal = LocalPalette.current
+    Row(
+        Modifier.clip(RoundedCornerShape(14.dp)).background(pal.warn.copy(alpha = 0.18f)).padding(horizontal = 12.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Canvas(Modifier.size(16.dp)) {
+            val s = size.minDimension
+            drawCircle(pal.warn, s * 0.2f, Offset(s / 2, s * 0.3f))
+            drawArc(pal.warn, 180f, 180f, true, Offset(s * 0.12f, s * 0.55f), androidx.compose.ui.geometry.Size(s * 0.76f, s * 0.8f))
+        }
+        Spacer(Modifier.width(8.dp))
+        Text("Guest", fontSize = 15.sp, color = pal.warn, fontWeight = FontWeight.SemiBold)
     }
 }

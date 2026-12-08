@@ -67,6 +67,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    implementation("androidx.webkit:webkit:1.14.0")
     // TensorFlow Lite runtime (LiteRT keeps the org.tensorflow.lite.Interpreter API). Needed for the streaming
     // microWakeWord models: its builtin kernels include CALL_ONCE / VAR_HANDLE / READ_VARIABLE / ASSIGN_VARIABLE.
     implementation("com.google.ai.edge.litert:litert:1.4.1")

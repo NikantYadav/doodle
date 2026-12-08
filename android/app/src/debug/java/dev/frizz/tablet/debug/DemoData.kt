@@ -1,0 +1,46 @@
+package dev.frizz.tablet.debug
+
+import android.content.Context
+import dev.frizz.tablet.net.FrizzJson
+import dev.frizz.tablet.net.Panel
+import dev.frizz.tablet.net.PanelParsing
+import kotlinx.serialization.json.jsonObject
+
+/** Debug-only sample content for screenshots of the new screens. */
+object DemoData {
+    private fun p(s: String): Panel = PanelParsing.parse(FrizzJson.parseToJsonElement(s).jsonObject)!!
+
+    val trip = p("""{"id":"lisbon","title":"Lisbon, 4 days","subtitle":"Flight TP 1337, Thu 12 March","accent":"teal","sections":[
+      {"kind":"stats","title":"At a glance","items":[{"title":"Days","value":"4"},{"title":"Budget left","value":"€640","detail":"of €900"},{"title":"Weather","value":"19°","detail":"Sunny"},{"title":"Walking","value":"12 km"}]},
+      {"kind":"checklist","title":"Packing","items":[{"title":"Passport","done":true},{"title":"Chargers","done":true},{"title":"Sunscreen"},{"title":"Walking shoes","detail":"the white ones"},{"title":"Camera"}]},
+      {"kind":"progress","title":"Planning","items":[{"title":"Flights booked","number":100,"max":100},{"title":"Hotel","number":70,"max":100,"value":"deposit paid"},{"title":"Restaurants","number":2,"max":5}]},
+      {"kind":"timeline","title":"Friday","items":[{"value":"09:00","title":"Pastéis de Belém","detail":"Queue is shortest before ten"},{"value":"11:30","title":"Jerónimos Monastery"},{"value":"14:00","title":"LX Factory","say":"Tell me about LX Factory"},{"value":"20:00","title":"Dinner in Alfama","detail":"Reservation under Nikant"}]},
+      {"kind":"text","title":"Notes","text":"Trams are slow but charming. Buy the 24 hour card on arrival. Most museums close on Mondays, so the Gulbenkian goes on Tuesday."}]}""")
+
+    val week = p("""{"id":"week","title":"Your week","subtitle":"Monday to Sunday","accent":"blue","sections":[
+      {"kind":"bars","title":"Focus hours","items":[{"title":"Mon","number":5.5},{"title":"Tue","number":7},{"title":"Wed","number":3.5},{"title":"Thu","number":6},{"title":"Fri","number":4}]},
+      {"kind":"table","title":"Spending","columns":["Category","Spent","Budget"],"items":[{"cells":["Groceries","€212","€250"]},{"cells":["Transport","€48","€60"]},{"cells":["Eating out","€96","€80"]},{"cells":["Fun","€35","€100"]}]},
+      {"kind":"stats","items":[{"title":"Sleep avg","value":"7h 12m"},{"title":"Steps","value":"8,420"},{"title":"Workouts","value":"3"}]},
+      {"kind":"list","title":"Coming up","items":[{"title":"Dentist","detail":"Wed 15:30","value":"in 2 days"},{"title":"Call mum","detail":"Sun evening"},{"title":"Renew passport","detail":"Form is on the desk","say":"Remind me to renew my passport tomorrow"}]}]}""")
+
+    val recipe = p("""{"id":"carbonara","title":"Spaghetti carbonara","subtitle":"20 minutes, serves two","accent":"amber","sections":[
+      {"kind":"image","image":"file:///android_asset/demo/art.png","text":"Guanciale, pecorino and eggs. No cream."},
+      {"kind":"steps","title":"Method","items":[{"title":"Boil the pasta","detail":"Salt the water well and keep a cup of it."},{"title":"Crisp the guanciale","detail":"Medium heat, until the fat has rendered."},{"title":"Whisk eggs and cheese","detail":"Two yolks, one whole egg, a big handful of pecorino."},{"title":"Combine off the heat","detail":"Toss with a splash of pasta water until glossy."}]},
+      {"kind":"list","title":"Ingredients","items":[{"title":"Spaghetti","value":"200 g"},{"title":"Guanciale","value":"120 g"},{"title":"Pecorino","value":"60 g"},{"title":"Eggs","value":"3"}]},
+      {"kind":"actions","title":"Ask me","items":[{"title":"Start a 10 minute timer","say":"Set a timer for 10 minutes"},{"title":"Swap guanciale","say":"What can I use instead of guanciale?"},{"title":"Read step 1","say":"Read me step one"}]}]}""")
+
+    val habits = p("""{"id":"habits","title":"Today's habits","subtitle":"3 of 5 done","accent":"green","sections":[
+      {"kind":"checklist","items":[{"title":"Morning run","done":true},{"title":"Read 20 pages","done":true},{"title":"No sugar","done":true},{"title":"Meditate"},{"title":"Journal"}]}]}""")
+
+    val pinned = listOf(trip, habits, week)
+
+    val articleText = """It is a strange feature of modern life that the things we use most are the things we notice least. A well-made chair disappears under the person sitting in it. A good typeface disappears under the words it carries. Only when something goes wrong, when the chair wobbles or the letters crowd each other, do we remember that somebody once had to decide.
+
+The reading experience is built from many such invisible decisions. The length of a line, for one. Lines that run too long make the eye lose its place on the return sweep; lines that are too short chop sentences into nervous fragments. Typographers settle on somewhere around sixty-six characters, a number that has survived centuries of printing and a decade of screens.
+
+Then there is the space between the lines. Tight leading gives a page the dense, anxious look of a legal notice. Generous leading lets each line breathe, and a paragraph starts to look like a calm, even texture. On a tablet held at arm's length, a little more air than you would print on paper is usually right.
+
+Colour matters less than people think, and contrast matters more. Pure white on pure black glares; a soft off-white page with ink that is dark but not quite black is easier on the eyes for an hour of reading. In a dark room the reverse holds: a deep, slightly warm background and text that is bright but never blinding.
+
+None of this is glamorous. The best compliment a reading screen can receive is that nobody mentions it, and the afternoon simply goes into the article."""
+}

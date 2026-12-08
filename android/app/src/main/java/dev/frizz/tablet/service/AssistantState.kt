@@ -1,6 +1,5 @@
 package dev.frizz.tablet.service
 
-import dev.frizz.tablet.apps.PinnedApp
 import dev.frizz.tablet.net.Panel
 import dev.frizz.tablet.net.UiCard
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,13 +32,10 @@ data class UiState(
     /** Full-screen thing on top of the home screen (video, article, web page, panel, generated app); null = home. */
     val screen: Screen? = null,
     val pinnedPanels: List<Panel> = emptyList(),
-    val pinnedApps: List<PinnedApp> = emptyList(),
     val guest: Boolean = false,
     /** True while the on-screen video is playing (reported by the player). */
     val videoPlaying: Boolean = false,
 ) {
-    /** Night mode must not cover any of these. */
-    val screenOpen: Boolean get() = screen != null
 }
 
 /** Full-screen content. [nonce] changes when the same content is re-opened so players restart. */
@@ -49,14 +45,8 @@ sealed interface Screen {
     data class Web(val url: String, val title: String) : Screen
     data class PanelView(val panel: Panel, val updatedAt: Long = 0) : Screen
 
-    /**
-     * A generated app. [html] null = still building (nothing to show yet). [building] with html present = an edit is being
-     * generated while the old version stays visible. [version] changes when new html arrives (the WebView is reloaded).
-     */
-    data class AppView(
-        val id: String, val title: String, val emoji: String, val html: String?, val version: Int,
-        val stateJson: String?, val building: Boolean, val error: String? = null,
-    ) : Screen
+    /** Whatever Frizz drew with `display`: a complete HTML document (theme still "auto"); a new one replaces it in place. */
+    data class Display(val title: String, val html: String) : Screen
 }
 
 /** Hub-side timings of the last session start, shown in Settings > About. All values are ms since the wake event. */

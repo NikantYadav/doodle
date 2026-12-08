@@ -75,14 +75,11 @@ import kotlinx.coroutines.launch
 private enum class Sec(val title: String, val blurb: String) {
     Connection("Connection", "Your Frizz hub"),
     Wake("Wake word", "Offline detection"),
-    Display("Display & Night mode", "Theme, clock, quiet hours"),
+    Display("Display", "Theme and clock"),
     Audio("Audio", "Microphone and conversation"),
     Permissions("Permissions", "What Android needs to allow"),
     About("About", "Version and licences"),
 }
-
-private fun fmtHour(h: Int, use24: Boolean) =
-    if (use24) "%02d:00".format(h) else "${if (h % 12 == 0) 12 else h % 12}:00 ${if (h < 12) "AM" else "PM"}"
 
 @Composable
 fun SettingsScreen(store: SettingsStore, onRequestMic: () -> Unit, onClose: () -> Unit) {
@@ -96,10 +93,8 @@ fun SettingsScreen(store: SettingsStore, onRequestMic: () -> Unit, onClose: () -
     var wakeWord by remember { mutableStateOf(initial.wakeWord) }
     var sensitivity by remember { mutableStateOf(initial.wakeSensitivity) }
     var muteWhileSpeaking by remember { mutableStateOf(initial.muteWhileSpeaking) }
-    var nightDim by remember { mutableStateOf(initial.nightDim) }
-    var nightStart by remember { mutableIntStateOf(initial.nightStartHour) }
-    var nightEnd by remember { mutableIntStateOf(initial.nightEndHour) }
     var use24h by remember { mutableStateOf(initial.use24h) }
+    var duckMode by remember { mutableStateOf(initial.duckMode) }
     var idle by remember { mutableStateOf(initial.idleTimeoutSec.toFloat()) }
     var testResult by remember { mutableStateOf("") }
     var customInfo by remember { mutableStateOf(WakeModels.customInfo(ctx)) }
@@ -139,8 +134,7 @@ fun SettingsScreen(store: SettingsStore, onRequestMic: () -> Unit, onClose: () -
 
     // The theme is persisted the moment it is picked (applies instantly); everything else on Save.
     fun current() = store.current.copy(hubUrl = hubUrl, deviceKey = deviceKey, wakeWord = wakeWord, wakeSensitivity = sensitivity,
-        muteWhileSpeaking = muteWhileSpeaking, nightDim = nightDim, idleTimeoutSec = idle.toInt(),
-        nightStartHour = nightStart, nightEndHour = nightEnd, use24h = use24h)
+        muteWhileSpeaking = muteWhileSpeaking, idleTimeoutSec = idle.toInt(), use24h = use24h, duckMode = duckMode)
     val canSave = hubUrl.isNotBlank() && deviceKey.isNotBlank()
 
     @Composable
@@ -162,6 +156,9 @@ fun SettingsScreen(store: SettingsStore, onRequestMic: () -> Unit, onClose: () -
                     Spacer(Modifier.width(16.dp))
                     Text(testResult, fontSize = 15.sp, color = pal.textDim, modifier = Modifier.weight(1f))
                 }
+                // Applies at once (like the theme): the controller drops the prefetched session, the card, panels and transcript.
+                ToggleRow("Guest mode: no memory, no LifeOS, no pinned items", live.guestMode) { store.save(store.current.copy(guestMode = it)) }
+                Text("Turn it on for visitors. Frizz can switch it on by voice; switching it off needs this switch.", fontSize = 13.sp, color = pal.textDim)
             }
             Sec.Wake -> {
                 val selectedLabel = when (wakeWord) {
@@ -200,15 +197,11 @@ fun SettingsScreen(store: SettingsStore, onRequestMic: () -> Unit, onClose: () -
                     listOf("Dark" to Settings.THEME_DARK, "Light" to Settings.THEME_LIGHT, "System" to Settings.THEME_SYSTEM), live.theme,
                 ) { store.save(store.current.copy(theme = it)) }
                 ToggleRow("24-hour clock", use24h) { use24h = it }
-                ToggleRow("Night mode (dim amber clock, very low brightness)", nightDim) { nightDim = it }
-                if (nightDim) {
-                    HourStepper("Starts at", nightStart, use24h) { nightStart = it }
-                    HourStepper("Ends at", nightEnd, use24h) { nightEnd = it }
-                    Text("Tap the screen at night to wake the normal display for a few seconds. Night mode overrides the theme.", fontSize = 13.sp, color = pal.textDim)
-                }
             }
             Sec.Audio -> {
                 ToggleRow("Mute mic while Frizz speaks (prevents echo)", muteWhileSpeaking) { muteWhileSpeaking = it }
+                Text("When I'm talking to Frizz", fontSize = 17.sp)
+                Segmented(dev.frizz.tablet.audio.DuckMode.values().map { it.label to it.key }, duckMode) { duckMode = it }
                 Text("End conversation after ${idle.toInt()} s of silence", fontSize = 17.sp)
                 Slider(idle, { idle = it }, valueRange = 6f..30f)
             }
@@ -224,6 +217,10 @@ fun SettingsScreen(store: SettingsStore, onRequestMic: () -> Unit, onClose: () -
                 Text("Frizz tablet ${dev.frizz.tablet.BuildConfig.VERSION_NAME}", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                 Text("A voice assistant display for your Frizz hub, powered by Gemini Live.", fontSize = 15.sp, color = pal.textDim)
                 Text("Hub: ${live.hubUrl.ifBlank { "not set" }}", fontSize = 15.sp, color = pal.textDim)
+                val timings by dev.frizz.tablet.service.AssistantState.timings.collectAsState()
+                Text("Last conversation start", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(timings?.summary() ?: "no conversation yet", fontSize = 14.sp, color = pal.textDim)
+                timings?.serverTiming?.let { Text("hub: $it", fontSize = 12.sp, color = pal.textFaint) }
                 Text("Wake word models: ESPHome microWakeWord (Apache-2.0).\nTypeface: Manrope by The Manrope Project Authors, SIL Open Font License 1.1 (assets/licenses/OFL-Manrope.txt).",
                     fontSize = 13.sp, color = pal.textFaint)
             }
@@ -286,10 +283,10 @@ private fun Modifier.drawBehindAurora(): Modifier {
     return this.drawBehind {
         val r = maxOf(size.width, size.height) * 0.6f
         translate(size.width * 0.12f, size.height * 0.1f) {
-            drawCircle(Brush.radialGradient(listOf(c[0].copy(alpha = pal.auroraAlpha * 0.8f), Color.Transparent), Offset.Zero, r), r, Offset.Zero)
+            drawCircle(Brush.radialGradient(listOf(c[0].copy(alpha = pal.auroraAlpha * 0.7f), Color.Transparent), Offset.Zero, r), r, Offset.Zero)
         }
         translate(size.width * 0.95f, size.height * 0.95f) {
-            drawCircle(Brush.radialGradient(listOf(c[2].copy(alpha = pal.auroraAlpha * 0.7f), Color.Transparent), Offset.Zero, r), r, Offset.Zero)
+            drawCircle(Brush.radialGradient(listOf(c[1].copy(alpha = pal.auroraAlpha * 0.6f), Color.Transparent), Offset.Zero, r), r, Offset.Zero)
         }
     }
 }
@@ -306,7 +303,7 @@ private fun SaveBar(canSave: Boolean, hasCancel: Boolean, onSave: () -> Unit, on
 @Composable
 private fun Segmented(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
     val pal = LocalPalette.current
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(pal.glassBorder.copy(alpha = if (pal.isLight) 0.5f else 0.12f)).padding(4.dp)) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(pal.control).padding(4.dp)) {
         options.forEach { (label, v) ->
             val sel = v == selected
             Box(
@@ -315,25 +312,6 @@ private fun Segmented(options: List<Pair<String, String>>, selected: String, onS
                 contentAlignment = Alignment.Center,
             ) { Text(label, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = if (sel) onAccent(pal) else pal.text) }
         }
-    }
-}
-
-@Composable
-private fun HourStepper(label: String, hour: Int, use24: Boolean, onChange: (Int) -> Unit) {
-    val pal = LocalPalette.current
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, fontSize = 17.sp, modifier = Modifier.weight(1f))
-        StepBtn("−") { onChange((hour + 23) % 24) }
-        Text(fmtHour(hour, use24), fontSize = 20.sp, fontWeight = FontWeight.Medium, color = pal.text, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.width(120.dp))
-        StepBtn("+") { onChange((hour + 1) % 24) }
-    }
-}
-
-@Composable
-private fun StepBtn(t: String, onClick: () -> Unit) {
-    val pal = LocalPalette.current
-    Box(Modifier.size(52.dp).clip(CircleShape).background(pal.glassBorder.copy(alpha = if (pal.isLight) 0.5f else 0.14f)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Text(t, fontSize = 26.sp, color = pal.text)
     }
 }
 
@@ -362,4 +340,4 @@ private fun PermRow(label: String, granted: Boolean, onGrant: () -> Unit) {
     }
 }
 
-private fun onAccent(p: FrizzPalette) = if (p.isLight) Color.White else Color(0xFF10142B)
+private fun onAccent(p: FrizzPalette) = if (p.isLight) Color.White else Color(0xFF08100F)

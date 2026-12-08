@@ -39,6 +39,12 @@ class LiveSession(http: OkHttpClient) {
     private val closed = AtomicBoolean(false)
     @Volatile private var setupDone = false
 
+    /** SystemClock.elapsedRealtime() when the socket opened / setupComplete arrived (0 = not yet); for the timing log. */
+    @Volatile var openedAt = 0L
+        private set
+    @Volatile var setupAt = 0L
+        private set
+
     val isOpen: Boolean get() = socket != null && !closed.get() && setupDone
 
     suspend fun connect(wsUrl: String, setup: JsonObject, listener: LiveListener, timeoutMs: Long = 12_000) {
@@ -46,6 +52,7 @@ class LiveSession(http: OkHttpClient) {
         val req = Request.Builder().url(wsUrl).build()
         val ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                openedAt = android.os.SystemClock.elapsedRealtime()
                 webSocket.send(LiveMessages.buildSetup(setup))
             }
 
@@ -64,6 +71,7 @@ class LiveSession(http: OkHttpClient) {
                 }
                 if (m.setupComplete && !setupDone) {
                     setupDone = true
+                    setupAt = android.os.SystemClock.elapsedRealtime()
                     ready.complete(Unit)
                 }
                 if (setupDone) listener.onServerMessage(m)
@@ -114,6 +122,9 @@ class LiveSession(http: OkHttpClient) {
         if (!isOpen || ws.queueSize() > 512 * 1024) return false
         return ws.send(LiveMessages.buildAudioChunk(pcm, length))
     }
+
+    /** Text typed / tapped by the user, as realtimeInput.text (same stream as the audio, does not interrupt generation). */
+    fun sendText(text: String): Boolean = socket?.send(LiveMessages.buildText(text)) ?: false
 
     fun sendAudioStreamEnd() { socket?.send(LiveMessages.buildAudioStreamEnd()) }
 

@@ -21,9 +21,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.frizz.tablet.data.SettingsStore
 import dev.frizz.tablet.service.AssistantService
 import dev.frizz.tablet.service.AssistantState
+import dev.frizz.tablet.service.UiBus
 import kotlinx.coroutines.delay
 import dev.frizz.tablet.service.Phase
-import java.util.Calendar
 
 class MainActivity : ComponentActivity() {
     private var askedPerms = false
@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
                 WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
         )
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.attributes = window.attributes.also { it.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
         val store = SettingsStore.get(this)
 
         setContent {
@@ -46,27 +47,17 @@ class MainActivity : ComponentActivity() {
             FrizzTheme(settings.theme) {
                 val ui by AssistantState.state.collectAsStateWithLifecycle()
                 var showSettings by remember { mutableStateOf(!store.current.configured) }
-                var hour by remember { mutableIntStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) }
-                var awake by remember { mutableStateOf(false) }
-
-                LaunchedEffect(Unit) {
-                    while (true) { hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY); delay(30_000) }
-                }
-                LaunchedEffect(awake) { if (awake) { delay(20_000); awake = false } }
-                val inNight = settings.nightDim && settings.isNightHour(hour)
-                val busy = ui.phase != Phase.IDLE || ui.alarmRinging || ui.reminder != null
-                val minimal = inNight && !awake && !busy && !showSettings
-                LaunchedEffect(minimal, inNight, ui.windowBrightness) {
+                // Always the normal screen at the SYSTEM brightness. Only an explicit set_brightness (voice) may change the window.
+                LaunchedEffect(ui.windowBrightness) {
                     val lp = window.attributes
-                    lp.screenBrightness = when {
-                        minimal -> 0.01f
-                        inNight -> 0.12f
-                        ui.windowBrightness != null -> ui.windowBrightness!!
-                        else -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                    }
+                    lp.screenBrightness = ui.windowBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                     window.attributes = lp
                 }
 
+                androidx.activity.compose.BackHandler(enabled = ui.screen != null && !showSettings) {
+                    val sc = ui.screen
+                    if (sc is dev.frizz.tablet.service.Screen.Video && sc.fullscreen) UiBus.handler?.toggleVideoFullscreen() else UiBus.handler?.closeScreen()
+                }
                 if (showSettings) {
                     SettingsScreen(
                         store = store,
@@ -76,21 +67,19 @@ class MainActivity : ComponentActivity() {
                             AssistantService.start(this, AssistantService.ACTION_RELOAD, fromUi = true)
                         },
                     )
+                } else if (ui.screen != null) {
+                    ScreenLayer(ui, settings) { sp -> store.save(store.current.copy(readerTextSp = sp)) }
                 } else {
                     AmbientScreen(
                         state = ui,
                         settings = settings,
-                        minimal = minimal,
-                        nightAwake = inNight && awake && !busy,
                         onTap = {
-                            if (inNight) awake = true
                             if (!Perms.mic(this)) permLauncher.launch(requiredRuntimePerms())
                             else if (!store.current.configured) showSettings = true
                             else AssistantService.start(this, AssistantService.ACTION_TAP, fromUi = true)
                         },
                         onOpenSettings = { showSettings = true },
                         onDismissAlarm = { AssistantService.start(this, AssistantService.ACTION_DISMISS_ALARM, fromUi = true) },
-                        onNightWake = { awake = true },
                     )
                 }
             }

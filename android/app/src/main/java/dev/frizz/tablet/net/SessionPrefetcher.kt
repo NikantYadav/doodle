@@ -48,6 +48,8 @@ class SessionPrefetcher(
     private var job: Job? = null
     private var inflight: CompletableDeferred<Boolean>? = null
     private var generation = 0
+    /** Fingerprint of a hub that sends no `new_session_expires_at` (old hub, token valid ~2 min): never prefetch against it again. */
+    private var unsupportedFp: String? = null
 
     val hasCached: Boolean get() = synchronized(lock) { cached != null }
     val errorCount: Int get() = synchronized(lock) { errors }
@@ -69,7 +71,7 @@ class SessionPrefetcher(
     /** (Re)computes what to do next and schedules exactly one delayed fetch, or nothing. */
     fun poke() = synchronized(lock) {
         job?.cancel(); job = null
-        if (!enabled() || inflight != null) return@synchronized
+        if (!enabled() || inflight != null || unsupportedFp == fingerprint()) return@synchronized
         val t = now()
         val c = cached
         val wait: Long = when {
@@ -90,7 +92,7 @@ class SessionPrefetcher(
         val done = CompletableDeferred<Boolean>()
         val fp: String
         synchronized(lock) {
-            if (gen != generation || !enabled() || inflight != null) return
+            if (gen != generation || !enabled() || inflight != null || unsupportedFp == fingerprint()) return
             inflight = done
             fp = fingerprint()
         }
@@ -101,7 +103,10 @@ class SessionPrefetcher(
             synchronized(lock) {
                 if (gen == generation && fp == fingerprint()) {
                     if (info.newSessionExpiresAt == null) {
-                        log("session has no new_session_expires_at: not cached")
+                        // An old hub's token can only open a session for ~2 minutes: caching it would be useless, and refetching
+                        // would burn a session each time. Stay on mic buffering only for this hub.
+                        unsupportedFp = fp; armed = false
+                        log("hub sends no new_session_expires_at: prefetch off, buffering only")
                     } else {
                         cached = Cached(info, t, fp); armed = false; errors = 0; retryAt = 0L; ok = true
                     }
@@ -150,7 +155,7 @@ class SessionPrefetcher(
     fun discard(refill: Boolean = true) {
         synchronized(lock) {
             generation++
-            cached = null; armed = true; errors = 0; retryAt = 0L
+            cached = null; armed = true; errors = 0; retryAt = 0L; unsupportedFp = null
             inflight = null
             job?.cancel(); job = null
         }

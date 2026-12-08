@@ -217,7 +217,7 @@ private fun Card(title: String, content: @Composable () -> Unit) {
 @Composable
 private fun Bar(value: Float, color: Color, markers: List<Pair<Float, Color>> = emptyList(), hold: Float? = null) {
     val pal = LocalPalette.current
-    Box(Modifier.fillMaxWidth().height(22.dp).clip(RoundedCornerShape(11.dp)).background(pal.glassBorder.copy(alpha = if (pal.isLight) 0.5f else 0.14f))) {
+    Box(Modifier.fillMaxWidth().height(22.dp).clip(RoundedCornerShape(11.dp)).background(pal.control)) {
         Box(Modifier.fillMaxWidth(value.coerceIn(0f, 1f)).fillMaxHeight().background(color))
         hold?.let { h -> Row(Modifier.fillMaxSize()) {
             Spacer(Modifier.weight(h.coerceIn(0.001f, 0.999f))); Box(Modifier.width(4.dp).fillMaxHeight().background(pal.text)); Spacer(Modifier.weight((1f - h).coerceIn(0.001f, 0.999f))) } }
@@ -300,9 +300,9 @@ private fun TestCard(testing: Boolean, peaks: List<Float>, sug: WakeTuning.Sugge
 @Composable
 private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     val pal = LocalPalette.current
-    Box(Modifier.clip(RoundedCornerShape(14.dp)).background(if (selected) pal.accent else pal.glassBorder.copy(alpha = if (pal.isLight) 0.5f else 0.14f))
+    Box(Modifier.clip(RoundedCornerShape(14.dp)).background(if (selected) pal.accent else pal.control)
         .clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text(label, fontSize = 15.sp, color = if (selected) (if (pal.isLight) Color.White else Color(0xFF10142B)) else pal.text)
+        Text(label, fontSize = 15.sp, color = if (selected) (if (pal.isLight) Color.White else Color(0xFF08100F)) else pal.text)
     }
 }
 
@@ -312,7 +312,7 @@ private fun SourceCard(source: WakeSource, gain: Int, sources: List<WakeSource>,
     Card("Audio source and gain (saved)") {
         sources.forEach { src ->
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onSource(src) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(22.dp).height(22.dp).clip(RoundedCornerShape(11.dp)).background(if (src == source) pal.accent else pal.glassBorder.copy(alpha = 0.4f)))
+                Box(Modifier.width(22.dp).height(22.dp).clip(RoundedCornerShape(11.dp)).background(if (src == source) pal.accent else pal.control))
                 Spacer(Modifier.width(12.dp)); Text(src.label, fontSize = 16.sp)
             }
         }

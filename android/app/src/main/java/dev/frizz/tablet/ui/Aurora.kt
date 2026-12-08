@@ -32,7 +32,7 @@ fun moodOf(phase: Phase) = when (phase) {
 
 /**
  * Slow "aurora": three huge soft radial blobs drifting over the base colour. Driven at ~15 fps (the motion is so slow that
- * more is invisible) and only invalidates DRAW, never composition. [animate]=false freezes it (night / screen-off friendly).
+ * more is invisible) and only invalidates DRAW, never composition. [animate]=false freezes it (screen-off friendly).
  */
 @Composable
 fun AuroraBackground(mood: AuroraMood, tint: Color?, animate: Boolean, modifier: Modifier = Modifier) {

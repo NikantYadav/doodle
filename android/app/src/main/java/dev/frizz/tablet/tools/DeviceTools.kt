@@ -57,7 +57,9 @@ class DeviceTools(private val ctx: Context, private val timers: TimerManager) {
         val level = (num(args, "level") ?: return ToolOutcome(fail("level is required"))).toInt().coerceIn(0, 100)
         val am = audio()
         val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(level / 100f * max), 0)
+        val idx = Math.round(level / 100f * max)
+        dev.frizz.tablet.audio.DuckBus.onToolVolume?.invoke(idx)   // a running conversation must not restore over this
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, idx, 0)
         return ToolOutcome(ok { put("level", level) })
     }
 

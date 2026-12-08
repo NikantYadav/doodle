@@ -24,6 +24,7 @@
 
     <!-- Package visibility (Android 11+): needed for open_app to enumerate launcher apps. -->
     <queries>
+        <package android:name="com.google.android.youtube" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

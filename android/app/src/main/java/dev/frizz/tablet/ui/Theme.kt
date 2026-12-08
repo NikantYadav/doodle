@@ -38,7 +38,7 @@ val Manrope: FontFamily = FontFamily(
     }
 )
 
-/** Colours that differ between the dark and the light theme. */
+/** Colours that differ between the dark and the light theme. No purple, violet, indigo, magenta or pink anywhere. */
 @Immutable
 class FrizzPalette(
     val isLight: Boolean,
@@ -46,12 +46,17 @@ class FrizzPalette(
     val text: Color,
     val textDim: Color,
     val textFaint: Color,
-    /** Frosted-glass card fill / border / shadow tint. */
+    /** Quiet solid card surface (no border, no glass). */
     val glass: Color,
-    val glassBorder: Color,
+    /** Solid soft fill for controls, tracks and chips. */
+    val control: Color,
+    /** Solid hairline for dividers. */
+    val line: Color,
     val shadow: Color,
+    /** One hue per mood, three tonal steps of that hue (faint, slow background). */
     val aurora: Map<AuroraMood, List<Color>>,
     val auroraAlpha: Float,
+    /** Orb: one hue per state. */
     val orbCore: Map<Phase, Color>,
     val orbGlow: Map<Phase, Color>,
     val accent: Color,
@@ -62,76 +67,74 @@ class FrizzPalette(
 
 enum class AuroraMood { IDLE, LISTENING, THINKING, SPEAKING, ERROR }
 
-private fun aurora(vararg c: Long) = c.map { Color(it) }
+private fun tones(base: Long, dark: Long, light: Long) = listOf(Color(base), Color(dark), Color(light))
 
 val DarkPalette = FrizzPalette(
     isLight = false,
-    bg = Color(0xFF05060A),
-    text = Color(0xFFF4F5FA),
-    textDim = Color(0xFF9AA0B8),
-    textFaint = Color(0xFF5E647C),
-    glass = Color(0x14FFFFFF),
-    glassBorder = Color(0x1FFFFFFF),
+    bg = Color(0xFF0D0F10),
+    text = Color(0xFFF1F3F2),
+    textDim = Color(0xFFA0A8A7),
+    textFaint = Color(0xFF626A69),
+    glass = Color(0xFF171B1C),
+    control = Color(0xFF252A2B),
+    line = Color(0xFF2A2F30),
     shadow = Color(0xFF000000),
     aurora = mapOf(
-        AuroraMood.IDLE to aurora(0xFF3B4CCA, 0xFF2A7BD8, 0xFF5B3FD0),
-        AuroraMood.LISTENING to aurora(0xFF12B5C9, 0xFF1FA39A, 0xFF2B7FD8),
-        AuroraMood.THINKING to aurora(0xFF7B4BEA, 0xFF9B3FD0, 0xFF4C58DE),
-        AuroraMood.SPEAKING to aurora(0xFFE0448F, 0xFFF08A3C, 0xFFB43FD0),
-        AuroraMood.ERROR to aurora(0xFFD6384C, 0xFF9C2A46, 0xFFE0643C),
+        AuroraMood.IDLE to tones(0xFF3A4443, 0xFF2C3534, 0xFF424C4B),
+        AuroraMood.LISTENING to tones(0xFF1E8E83, 0xFF17706A, 0xFF29A396),
+        AuroraMood.THINKING to tones(0xFF51657A, 0xFF425366, 0xFF5E7389),
+        AuroraMood.SPEAKING to tones(0xFFB57C28, 0xFF946420, 0xFFC98C34),
+        AuroraMood.ERROR to tones(0xFFB5413A, 0xFF8F322D, 0xFFC4504A),
     ),
-    auroraAlpha = 0.34f,
+    auroraAlpha = 0.16f,
     orbCore = mapOf(
-        Phase.IDLE to Color(0xFF6C7BFF), Phase.CONNECTING to Color(0xFF8E9BFF), Phase.LISTENING to Color(0xFF3DDCFF),
-        Phase.THINKING to Color(0xFFA27BFF), Phase.SPEAKING to Color(0xFFFF6FB0), Phase.ERROR to Color(0xFFFF5C6C),
+        Phase.IDLE to Color(0xFF8C9796), Phase.CONNECTING to Color(0xFF6FA8A0), Phase.LISTENING to Color(0xFF34B8A8),
+        Phase.THINKING to Color(0xFF8197AD), Phase.SPEAKING to Color(0xFFDDA140), Phase.ERROR to Color(0xFFE0564E),
     ),
     orbGlow = mapOf(
-        Phase.IDLE to Color(0xFF3B4CCA), Phase.CONNECTING to Color(0xFF5B6BE0), Phase.LISTENING to Color(0xFF12B5C9),
-        Phase.THINKING to Color(0xFF7B4BEA), Phase.SPEAKING to Color(0xFFF08A3C), Phase.ERROR to Color(0xFFD6384C),
+        Phase.IDLE to Color(0xFF55605F), Phase.CONNECTING to Color(0xFF3F7A72), Phase.LISTENING to Color(0xFF1B7F74),
+        Phase.THINKING to Color(0xFF55697E), Phase.SPEAKING to Color(0xFF9A6A1E), Phase.ERROR to Color(0xFF9E3630),
     ),
-    accent = Color(0xFF8E9BFF), warn = Color(0xFFFFB454), ok = Color(0xFF45E3A0), danger = Color(0xFFFF5C6C),
+    accent = Color(0xFF45C2AE), warn = Color(0xFFE0A540), ok = Color(0xFF4CBF86), danger = Color(0xFFEA5F57),
 )
 
 val LightPalette = FrizzPalette(
     isLight = true,
-    bg = Color(0xFFF7F2EA),
-    text = Color(0xFF1C1B22),
-    textDim = Color(0xFF5E5C6B),
-    textFaint = Color(0xFF9A97A6),
-    glass = Color(0xA8FFFFFF),
-    glassBorder = Color(0xCCFFFFFF),
-    shadow = Color(0xFF5A4A3A),
+    bg = Color(0xFFF1F3F2),
+    text = Color(0xFF151818),
+    textDim = Color(0xFF555E5D),
+    textFaint = Color(0xFF8E9897),
+    glass = Color(0xFFFFFFFF),
+    control = Color(0xFFE3E7E6),
+    line = Color(0xFFD5DAD9),
+    shadow = Color(0xFF2B3534),
     aurora = mapOf(
-        AuroraMood.IDLE to aurora(0xFFB8C4FF, 0xFFAADCF5, 0xFFD3BCFA),
-        AuroraMood.LISTENING to aurora(0xFF9FE6EE, 0xFFA8EBD3, 0xFFB5D3FA),
-        AuroraMood.THINKING to aurora(0xFFCDB8FF, 0xFFE3B5F5, 0xFFB5BFFA),
-        AuroraMood.SPEAKING to aurora(0xFFFFB3D1, 0xFFFFD0A0, 0xFFE8B8F5),
-        AuroraMood.ERROR to aurora(0xFFFFB0B8, 0xFFFFC9A8, 0xFFF5B0C8),
+        AuroraMood.IDLE to tones(0xFFD2D9D8, 0xFFDDE2E1, 0xFFC9D1D0),
+        AuroraMood.LISTENING to tones(0xFFA6DDD5, 0xFFB8E6DF, 0xFF98D4CB),
+        AuroraMood.THINKING to tones(0xFFC0CCD8, 0xFFCDD7E1, 0xFFB3C1CF),
+        AuroraMood.SPEAKING to tones(0xFFF0D3A0, 0xFFF4DDB5, 0xFFE8C98C),
+        AuroraMood.ERROR to tones(0xFFF0BDB8, 0xFFF4CCC8, 0xFFE8AFA9),
     ),
-    auroraAlpha = 0.75f,
+    auroraAlpha = 0.45f,
     orbCore = mapOf(
-        Phase.IDLE to Color(0xFF5A6BF0), Phase.CONNECTING to Color(0xFF7480F0), Phase.LISTENING to Color(0xFF0FA8C4),
-        Phase.THINKING to Color(0xFF8656F0), Phase.SPEAKING to Color(0xFFE8458F), Phase.ERROR to Color(0xFFE0394D),
+        Phase.IDLE to Color(0xFF7D8887), Phase.CONNECTING to Color(0xFF4F9A90), Phase.LISTENING to Color(0xFF14998A),
+        Phase.THINKING to Color(0xFF65809B), Phase.SPEAKING to Color(0xFFCB8A1E), Phase.ERROR to Color(0xFFD0392F),
     ),
     orbGlow = mapOf(
-        Phase.IDLE to Color(0xFF8E9BFF), Phase.CONNECTING to Color(0xFF9AA5FF), Phase.LISTENING to Color(0xFF5CD6E6),
-        Phase.THINKING to Color(0xFFB394FF), Phase.SPEAKING to Color(0xFFFFA05C), Phase.ERROR to Color(0xFFFF8A94),
+        Phase.IDLE to Color(0xFFA8B2B1), Phase.CONNECTING to Color(0xFF8CC4BB), Phase.LISTENING to Color(0xFF6CC9BC),
+        Phase.THINKING to Color(0xFF9DB1C5), Phase.SPEAKING to Color(0xFFE5B462), Phase.ERROR to Color(0xFFE88A83),
     ),
-    accent = Color(0xFF4F5FE0), warn = Color(0xFFC77A10), ok = Color(0xFF1E9E6A), danger = Color(0xFFD02F44),
+    accent = Color(0xFF0C7A6C), warn = Color(0xFF9A6200), ok = Color(0xFF1A8A5A), danger = Color(0xFFC72E26),
 )
-
-/** Night palette: deep black with dim amber-red, never bright. */
-val NightInk = Color(0xFFB5472B)
 
 val LocalPalette = staticCompositionLocalOf { DarkPalette }
 
 /** Back-compat accessor used by non-themed spots (settings accents). */
 object FrizzColors {
-    val Violet = Color(0xFF7C5CFF)
-    val Cyan = Color(0xFF3DDCFF)
-    val Green = Color(0xFF45E3A0)
-    val Amber = Color(0xFFFFB454)
-    val Red = Color(0xFFFF5C6C)
+    val Teal = Color(0xFF45C2AE)
+    val Green = Color(0xFF4CBF86)
+    val Amber = Color(0xFFE0A540)
+    val Red = Color(0xFFEA5F57)
 }
 
 @Composable
@@ -158,13 +161,13 @@ fun FrizzTheme(theme: String = Settings.THEME_DARK, content: @Composable () -> U
     val light = resolveLight(theme)
     val p = if (light) LightPalette else DarkPalette
     val scheme = if (light) lightColorScheme(
-        primary = p.accent, secondary = Color(0xFF0FA8C4), background = p.bg, surface = Color(0xFFFFFFFF),
-        onBackground = p.text, onSurface = p.text, surfaceVariant = Color(0xFFEDE7DE), onSurfaceVariant = p.textDim,
-        outline = Color(0xFFC9C3B8),
+        primary = p.accent, secondary = Color(0xFF557089), background = p.bg, surface = p.glass,
+        onBackground = p.text, onSurface = p.text, surfaceVariant = p.control, onSurfaceVariant = p.textDim,
+        outline = p.line,
     ) else darkColorScheme(
-        primary = p.accent, secondary = FrizzColors.Cyan, background = p.bg, surface = Color(0xFF12141C),
-        onBackground = p.text, onSurface = p.text, surfaceVariant = Color(0xFF1B1E2A), onSurfaceVariant = p.textDim,
-        outline = Color(0xFF3A3F55),
+        primary = p.accent, secondary = Color(0xFF8197AD), background = p.bg, surface = p.glass,
+        onBackground = p.text, onSurface = p.text, surfaceVariant = p.control, onSurfaceVariant = p.textDim,
+        outline = p.line,
     )
     CompositionLocalProvider(LocalPalette provides p) {
         MaterialTheme(colorScheme = scheme, typography = typography()) {

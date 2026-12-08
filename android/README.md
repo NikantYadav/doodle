@@ -209,20 +209,40 @@ have separate layouts (`BoxWithConstraints`); the activity handles `configChange
 * **Conversation**: the orb becomes the hero, an audio-reactive blob driven by mic RMS (listening) and output RMS (speaking), both exposed as
   `AssistantState.micLevel / outLevel` (separate StateFlows, so level updates never recompose the screen). Live transcript (user + assistant lines),
   cards below, dimmed mini clock.
-* **Aurora background** tinted by state (idle indigo, listening teal, thinking violet, speaking magenta/amber, error red) and by the album art colour
-  while music plays (own hue histogram, no extra dependency). Drawn at ~15 fps, draw-phase only.
-* **Cards**: now_playing (large art, shadow, glass panel), list, text, timer ring. Reminders and finished timers show a full-screen alert with Dismiss.
-* **Night mode** (Settings > Display, default 22:00-07:00): minimal dim amber clock, window brightness ~1 %, no animation; tap wakes the normal UI for 20 s.
-  It overrides the theme. **Burn-in**: the clock block drifts a few dp every ~4 minutes.
-* **Theme**: Dark (default), Light (warm off-white, pastel aurora, light glass) or System; applied instantly, persisted.
+* **Background**: a faint, slow, single-hue tone (idle almost neutral grey, listening teal, thinking cool grey-blue, speaking warm amber, error red); with music playing the album-art colour may tint it, but desaturated, very subtle, and purple/pink hues fall back to neutral (`DominantColor.subdue`). No purple, violet, indigo, magenta or pink anywhere (unit-tested in `ColourPolicyTest`).
+* **Cards**: now_playing (large art, quiet solid card), list, text, timer ring. Reminders and finished timers show a full-screen alert with Dismiss.
+* **Theme**: Dark (default), Light (cool pale grey, faint pastel tone, white cards) or System; applied instantly, persisted. The screen always runs at the system brightness (there is no night mode; only an explicit `set_brightness` voice command changes it).
+* **Burn-in protection**: the clock block drifts a few dp every ~4 minutes.
 * Tap the orb = talk, long-press = settings (the small gear in the status row also opens them). Status row: hub dot, mic/wake word, battery when not charging.
-* Settings: grouped sections (Connection, Wake word, Display & Night mode, Audio, Permissions, About); two-pane in landscape, one scroll in portrait.
+* **Music while talking** (Settings > Audio > "When I'm talking to Frizz": Lower music (default) / Pause music / Do nothing). Decision logic is the pure class
+  `audio/DuckPolicy.kt` (unit tested), Android side `audio/DuckController.kt`:
+  focus is requested at the very start of `beginSession()` (before the wake engine is released, the chime and any network work): transient may-duck for
+  Lower, transient for Pause (`FocusHelper`). Lower additionally caps `STREAM_MUSIC` (about 20 % of the range, never below 1) while LISTENING, only if other
+  media is really playing (`isMusicActive` or an active MEDIA/GAME playback configuration, sampled before the chime) and the output is not fixed-volume.
+  The cap ramps in over ~150 ms starting after the chime (so the chime stays audible), is lifted while SPEAKING (Frizz's own voice is on the music stream; focus keeps
+  the music ducked) and re-applied when listening resumes; a phase must be stable for 120 ms (speaking) / 500 ms (listening) before a ramp starts, so brief phase
+  changes do not pump. Any volume we did not write (hardware keys, `set_volume`, `set_spotify_volume`) is detected through `VOLUME_CHANGED_ACTION` (own ramp echoes and
+  one step of Bluetooth absolute-volume rounding are ignored) and wins: we stop touching the stream and restore nothing over it. The original level is persisted while
+  lowered and repaired at the next service start after a crash or kill. If a Spotify `pause` tool ran during the conversation, the transient focus is replaced by a
+  permanent one for 15 s before being abandoned, so the player does not auto-resume what the user just paused. Timers, alarms and reminders use their own streams.
+* Settings: grouped sections (Connection, Wake word, Display, Audio, Permissions, About); two-pane in landscape, one scroll in portrait.
 * Typeface: Manrope (SIL OFL 1.1), `res/font/manrope.ttf`, licence in `assets/licenses/OFL-Manrope.txt`.
-* Performance: the orb runs a ~30 fps frame loop that rebuilds two preallocated Paths in place and draws cached brushes; the aurora is throttled;
-  night mode runs no animation loops.
+* Performance: the orb runs a ~30 fps frame loop that rebuilds two preallocated Paths in place and draws cached brushes;
+  the aurora is throttled.
 * Debug builds only: `adb shell am broadcast -n dev.frizz.tablet/.debug.DemoReceiver -a dev.frizz.tablet.debug.DEMO --es state speaking`
-  (states: idle, idle_full, listening, thinking, speaking, speaking_card, music, error, alarm, reminder; extras `theme`, `night_start`, `night_end`,
+  (states: idle, idle_full, listening, thinking, speaking, speaking_card, music, error, alarm, reminder; extras `theme`,
   `hub`, `shot <name>` = PixelCopy screenshot to `files/shots/`). Screenshots live in `android/screenshots/`.
+
+## v2 additions (CONTRACT.md "v2 additions")
+
+* **Fast start**: `net/SessionPrefetcher.kt` keeps ONE prefetched session (refill at start, after a session, at `new_session_expires_at` minus 2 min, discarded on guest or config change, back-off 1/5/15 min, 503 Retry-After; an old hub without `new_session_expires_at` never gets a cached session, only buffering). The session mic starts at the wake event, `live/AudioGate.kt` buffers up to 10 s and flushes in order after setupComplete, replays unacknowledged audio on reconnect, and masks the chime. Timings are shown in Settings > About.
+* **Screens** (`ui/screens/`, state in `AssistantState.screen`, logic in `service/ScreenManager.kt`): video (YouTube IFrame player, voice via `media_control`, fallback intent for errors 101/150/153, paused during a conversation and resumed unless told to stop), reader (adjustable text size, Open original), web view (`open_url`, https only, no JS bridge, no file access), panels (all section kinds, `say` taps, optimistic checklist ticks, pinned panels as compact home cards) and **display**. Back gesture and `close_screen` return home; WebViews are destroyed when closed.
+* **Display** (`display/DisplayView.kt`, `ui/screens/DisplayScreen.kt`): `{"type":"display","title","html"}` shows a complete HTML document from the hub full screen. `data-theme="auto"` on the root becomes light or dark (reload on theme change); JavaScript is OFF, there is no bridge, all network, file and content access and all navigation are blocked (page served from memory under a fake host, CSP header, `blockNetworkLoads`, `shouldOverrideUrlLoading`), the close button is native and outside the WebView. A new display card replaces the content in place; empty or oversized html (> 256 KB) falls back to a text card with the title. Nothing is stored. There are no generated apps any more (removed). `open_app` (launching installed Android apps) is unrelated and unchanged.
+* **Guest mode**: Settings toggle and `set_guest_mode` tool (off by voice is refused), `X-Frizz-Guest: 1` on every hub request, indicator in the status row, turning it on clears card/panels/transcript and discards the prefetched session.
+* **Music while talking**: Settings > Audio "When I'm talking to Frizz" (Lower music / Pause music / Do nothing), see `audio/DuckPolicy.kt`, `audio/DuckController.kt` (documented above in the UI notes).
+* **Look**: flat quiet cards, one teal-green accent, one hue per orb state, no purple/violet/indigo/magenta/pink anywhere (`ColourPolicyTest`). Night mode was removed; clock drift and `set_brightness` stay.
+* **Tests**: `./gradlew assembleDebug testDebugUnitTest` (via `tools/heavy.sh`). Instrumented: `DisplayEscapeTest` (scripts do not run, links, redirects and form posts do not navigate, file/content/remote resources blocked, scrolling, in-place replacement): `connectedDebugAndroidTest -PwithX86` on the `frizz_tab` emulator.
+* Debug demo states for screenshots: `display`, `display_talking`, `reader`, `panel_trip|week|recipe|habits`, `video`, `web`, `pinned`, `pinned_card`, `guest`. `screenshots/before/` holds the earlier look for comparison.
 
 ## Code map
 
@@ -247,7 +267,7 @@ app/src/main/java/dev/frizz/tablet/
   service/AssistantController.kt  state machine: wake -> session -> tools -> wake; reminder poller
   service/AssistantState.kt     StateFlow<UiState> consumed by the UI
   service/BootReceiver.kt
-  ui/MainActivity.kt, AmbientScreen.kt (home/conversation/night/alert layouts), Orb.kt, Aurora.kt, Clock.kt, Cards.kt, Glyphs.kt,
+  ui/MainActivity.kt, AmbientScreen.kt (home/conversation/alert layouts), Orb.kt, Aurora.kt, Clock.kt, Cards.kt, Glyphs.kt,
      SettingsScreen.kt, Theme.kt (dark/light palettes, Manrope), Permissions.kt
 app/src/test/...                JSON parsing/building, tool routing, fuzzy app match, wake word manifests/detector
 app/src/main/cpp/               microfrontend C sources + JNI (CMake, NDK 27)

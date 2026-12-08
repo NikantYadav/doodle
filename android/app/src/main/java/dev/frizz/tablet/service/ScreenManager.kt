@@ -1,0 +1,174 @@
+package dev.frizz.tablet.service
+
+import android.os.SystemClock
+import android.util.Log
+import dev.frizz.tablet.data.SettingsStore
+import dev.frizz.tablet.media.MediaAction
+import dev.frizz.tablet.media.MediaCommand
+import dev.frizz.tablet.media.VideoResumePolicy
+import dev.frizz.tablet.net.HubClient
+import dev.frizz.tablet.net.Panel
+import dev.frizz.tablet.net.UiCard
+import dev.frizz.tablet.tools.ScreenHost
+import dev.frizz.tablet.tools.UrlPolicy
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+
+/** Commands for the on-screen video player (collected by the video composable). */
+object MediaBus {
+    val commands = MutableSharedFlow<MediaCommand>(extraBufferCapacity = 16)
+}
+
+/**
+ * Owns everything that is shown full screen (video, article, web page, panel, display) and the pinned items of the
+ * home screen. Runs on the service scope; the composables only read [AssistantState] and call [UiHandler].
+ */
+class ScreenManager(
+    private val scope: CoroutineScope,
+    private val hub: HubClient,
+    private val settings: SettingsStore,
+    /** Sends text to Frizz (starting a session if needed). */
+    private val sayFn: (String) -> Unit,
+) : ScreenHost, UiHandler {
+    companion object {
+        private const val TAG = "ScreenManager"
+    }
+
+    private val videoPolicy = VideoResumePolicy()
+    private var conversing = false
+    private var pinnedJob: Job? = null
+
+    private val screen get() = AssistantState.state.value.screen
+
+    // ---- cards -----------------------------------------------------------------------------------------
+
+    /** Returns true when the card became a full-screen thing (so the caller must not show it as a card). */
+    fun handleCard(card: UiCard): Boolean {
+        when (card.type) {
+            "video" -> {
+                val id = card.videoId ?: return false
+                setScreen(Screen.Video(id, card.title.orEmpty(), card.subtitle.orEmpty(), card.image, nonce = SystemClock.elapsedRealtime()))
+                AssistantState.update { it.copy(videoPlaying = false) }
+            }
+            "article" -> {
+                val text = card.text.orEmpty()
+                if (text.isBlank() && card.url != null) openUrl(card.url, card.title.orEmpty())
+                else setScreen(Screen.Article(card.title.orEmpty(), card.subtitle.orEmpty(), card.image, card.url, text))
+            }
+            "panel" -> openPanel(card.panel ?: return false)
+            "display" -> setScreen(Screen.Display(card.title.orEmpty(), card.html ?: return false))
+            else -> return false
+        }
+        return true
+    }
+
+    private fun setScreen(s: Screen?) {
+        if (s !is Screen.Video) AssistantState.update { it.copy(videoPlaying = false) }
+        AssistantState.update { it.copy(screen = s) }
+    }
+
+    // ---- ScreenHost (tools) ----------------------------------------------------------------------------
+
+    override fun openUrl(url: String, title: String) { setScreen(Screen.Web(url, title)) }
+    override fun hasVideo() = screen is Screen.Video
+    override fun media(cmd: MediaCommand) {
+        videoPolicy.onCommand(cmd.action)
+        if (cmd.action == MediaAction.FULLSCREEN) { toggleVideoFullscreen(); return }
+        if (cmd.action == MediaAction.STOP) {
+            // stop = pause + back to the start; the screen stays so "play" can restart it
+            MediaBus.commands.tryEmit(cmd)
+            return
+        }
+        MediaBus.commands.tryEmit(cmd)
+    }
+    override fun closeScreen() { setScreen(null) }
+    override fun setGuestMode(on: Boolean) { settings.save(settings.current.copy(guestMode = on)) }
+
+    // ---- UiHandler ---------------------------------------------------------------------------------------
+
+    override fun say(text: String) = sayFn(text)
+    override fun openPanel(panel: Panel) {
+        val cur = screen
+        val now = if (cur is Screen.PanelView && cur.panel.id == panel.id) SystemClock.elapsedRealtime() else 0L
+        setScreen(Screen.PanelView(panel, now))
+    }
+
+    override fun videoState(playing: Boolean) { AssistantState.update { if (it.videoPlaying != playing) it.copy(videoPlaying = playing) else it } }
+    override fun videoError(code: Int) { Log.w(TAG, "video error $code") }
+
+    override fun toggleVideoFullscreen() {
+        val s = screen as? Screen.Video ?: return
+        AssistantState.update { it.copy(screen = s.copy(fullscreen = !s.fullscreen)) }
+    }
+
+    override fun checkItem(panelId: String, section: Int, item: Int, done: Boolean) {
+        applyCheck(panelId, section, item, done)
+        scope.launch {
+            try { hub.checkItem(panelId, section, item, done) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                Log.w(TAG, "check failed: ${e.message}")
+                applyCheck(panelId, section, item, !done)        // revert the optimistic tick
+                AssistantState.update { it.copy(status = "Couldn't save the tick (hub unreachable)") }
+                delay(5000)
+                AssistantState.update { if (it.status.startsWith("Couldn't save the tick")) it.copy(status = "") else it }
+            }
+        }
+    }
+
+    private fun applyCheck(panelId: String, section: Int, item: Int, done: Boolean) = AssistantState.update { st ->
+        val sc = st.screen
+        st.copy(
+            screen = if (sc is Screen.PanelView && sc.panel.id == panelId) sc.copy(panel = sc.panel.withChecked(section, item, done)) else sc,
+            pinnedPanels = st.pinnedPanels.map { if (it.id == panelId) it.withChecked(section, item, done) else it },
+        )
+    }
+
+    // ---- video vs conversation ---------------------------------------------------------------------------
+
+    /** Pause the video while Frizz and the user talk. */
+    fun onConversationStart() {
+        conversing = true
+        val st = AssistantState.state.value
+        if (videoPolicy.onConversationStart(st.screen is Screen.Video && st.videoPlaying))
+            MediaBus.commands.tryEmit(MediaCommand(MediaAction.PAUSE))
+    }
+
+    /** Resume afterwards unless the user said pause/stop (or closed the video). */
+    fun onConversationEnd() {
+        conversing = false
+        if (videoPolicy.onConversationEnd(screen is Screen.Video)) MediaBus.commands.tryEmit(MediaCommand(MediaAction.PLAY))
+    }
+
+    // ---- pinned panels ------------------------------------------------------------------------------
+
+    fun refreshPinned() {
+        pinnedJob?.cancel()
+        if (!settings.current.configured) return
+        pinnedJob = scope.launch {
+            try {
+                val panels = try { hub.pinnedPanels() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                AssistantState.update { it.copy(pinnedPanels = panels ?: it.pinnedPanels) }
+            } catch (e: CancellationException) { throw e }
+        }
+    }
+
+    /** Guest mode toggled: nothing of the previous mode may stay visible. */
+    fun onGuestChanged(on: Boolean) {
+        setScreen(null)
+        pinnedJob?.cancel()
+        AssistantState.update {
+            it.copy(guest = on, card = null, inputText = "", outputText = "", pinnedPanels = emptyList(), screen = null, videoPlaying = false)
+        }
+        refreshPinned()
+    }
+
+    fun shutdown() { pinnedJob?.cancel() }
+
+    @Suppress("unused") val isConversing get() = conversing
+    @Suppress("unused") private fun host(u: String) = UrlPolicy.host(u)
+}

@@ -6,10 +6,12 @@ import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
+import dev.frizz.tablet.audio.FocusHelper
 import dev.frizz.tablet.audio.MicStreamer
 import dev.frizz.tablet.audio.PcmPlayer
 import dev.frizz.tablet.audio.Sounds
 import dev.frizz.tablet.data.SettingsStore
+import dev.frizz.tablet.live.AudioGate
 import dev.frizz.tablet.live.FunctionResponse
 import dev.frizz.tablet.live.LiveException
 import dev.frizz.tablet.live.LiveListener
@@ -18,6 +20,10 @@ import dev.frizz.tablet.live.ServerMessage
 import dev.frizz.tablet.net.HubClient
 import dev.frizz.tablet.net.HubException
 import dev.frizz.tablet.net.KeyErrors
+import dev.frizz.tablet.net.SessionInfo
+import dev.frizz.tablet.net.SessionPrefetcher
+import dev.frizz.tablet.net.SessionText
+import dev.frizz.tablet.tools.ScreenTools
 import dev.frizz.tablet.net.UiCard
 import dev.frizz.tablet.net.WeatherParsing
 import dev.frizz.tablet.tools.DeviceTools
@@ -28,6 +34,8 @@ import dev.frizz.tablet.tools.errorJson
 import dev.frizz.tablet.wake.WakeWordEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
@@ -53,16 +61,36 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     }
 
     private val settings = SettingsStore.get(ctx)
-    private val hub = HubClient({ settings.current.hubUrl }, { settings.current.deviceKey })
+    private val hub = HubClient({ settings.current.hubUrl }, { settings.current.deviceKey }, guestProvider = { settings.current.guestMode })
     private val sounds = Sounds(ctx)
     private val timers = TimerManager(scope, sounds)
     private val deviceTools = DeviceTools(ctx, timers)
     private val wake = WakeWordEngine(ctx)
     private val mic = MicStreamer()
     private val player = PcmPlayer()
+    private val focus = FocusHelper(ctx)
+    private val duck = dev.frizz.tablet.audio.DuckController(ctx, focus, scope)
+    private var duckJob: Job? = null
+    private val gate = AudioGate()
+    private val screens = ScreenManager(scope, hub, settings) { text -> sendText(text) }
+    private val screenTools = ScreenTools(screens)
+    private val prefetcher = SessionPrefetcher(
+        scope, now = { System.currentTimeMillis() }, fetch = { hub.getSession(null) },
+        fingerprint = { settings.current.let { it.hubUrl.trim() + "|" + it.deviceKey.trim() + "|" + it.guestMode } },
+        enabled = { settings.current.configured && !stopRequestedForGood },
+        log = { Log.i(TAG, it) },
+    )
 
     @Volatile private var toolTargets: Map<String, String> = emptyMap()
-    private val dispatcher = ToolDispatcher({ toolTargets }, deviceTools::execute, ::hubTool)
+    private val dispatcher = ToolDispatcher({ toolTargets }, { n, a ->
+        if (n in ScreenTools.NAMES) screenTools.execute(n, a) else deviceTools.execute(n, a)
+    }, ::hubTool)
+
+    @Volatile private var stopRequestedForGood = false
+    /** Text from taps (panel rows, app say()) waiting for the socket; sent before the buffered audio. */
+    private val pendingText = ArrayDeque<String>()
+    @Volatile private var liveNow: LiveSession? = null
+    private var settingsJob: Job? = null
 
     @Volatile private var sessionJob: Job? = null
     @Volatile private var stopRequested = false
@@ -102,13 +130,36 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
             }
         }
         startWake()
+        UiBus.handler = screens
+        val g0 = settings.current.guestMode
+        AssistantState.update { it.copy(guest = g0) }
+        if (settingsJob == null) settingsJob = scope.launch {
+            var lastGuest = g0
+            settings.flow.collect { s ->
+                if (s.guestMode != lastGuest) {
+                    lastGuest = s.guestMode
+                    pendingText.clear()
+                    prefetcher.discard()
+                    screens.onGuestChanged(s.guestMode)
+                } else prefetcher.poke()      // hub URL / key may have changed: a cached session of another hub is never used
+            }
+        }
+        prefetcher.poke()
+        duck.repairOnStart()
+        if (duckJob == null) duckJob = scope.launch { AssistantState.state.map { it.phase }.distinctUntilChanged().collect { duck.onPhase(it) } }
+        scope.launch { delay(1500); screens.refreshPinned() }
         if (pollJob == null) pollJob = scope.launch { pollReminders() }
         if (weatherJob == null) weatherJob = scope.launch { pollWeather() }
     }
 
     fun shutdown() {
         stopRequested = true
+        stopRequestedForGood = true
         sessionJob?.cancel()
+        settingsJob?.cancel(); settingsJob = null
+        duckJob?.cancel(); duckJob = null
+        prefetcher.shutdown(); screens.shutdown(); duck.shutdown(); gate.clear()
+        if (UiBus.handler === screens) UiBus.handler = null
         healthJob?.cancel(); healthJob = null
         wake.stop(); mic.stop(); player.stop()
         timers.shutdown()
@@ -169,6 +220,25 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     }
     fun requestStop() { stopRequested = true; sessionJob?.cancel() }
 
+    /** SystemClock.elapsedRealtime() of the wake event / tap that started the running session (for the timing log). */
+    @Volatile private var sessionT0 = 0L
+
+    /**
+     * Text from a panel row / generated app / reader list: sent to Frizz as if the user said it. Starts a session when none is
+     * running; the text then waits for setupComplete and goes out before any buffered audio.
+     */
+    fun sendText(text: String) {
+        val t = text.trim().take(500)
+        if (t.isEmpty()) return
+        val live = liveNow
+        if (sessionActive && live != null && live.isOpen) { live.sendText(t); touchActivity(); return }
+        synchronized(pendingText) { pendingText.addLast(t) }
+        if (!sessionActive) beginSession()
+    }
+
+    @Volatile private var activityTouch = 0L
+    private fun touchActivity() { activityTouch = SystemClock.elapsedRealtime() }
+
     private fun beginSession() {
         if (sessionActive) return
         val s = settings.current
@@ -176,23 +246,39 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         if (!hasMicPermission()) { fail("Microphone permission missing", speak = true); return }
         stopRequested = false
         sessionRunning = true
+        sessionT0 = SystemClock.elapsedRealtime()
+        AssistantState.timings.value = SessionTimings(at = System.currentTimeMillis())
         // ATOMIC: a cancel (tap / stop) arriving before the coroutine starts must not skip the finally below, or
         // sessionRunning would stay true forever and the wake word would never be re-armed.
         sessionJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
-            wake.stop() // joins the wake thread -> AudioRecord released
-            sounds.stopSpeaking()
-            sounds.chime(true)
-            AssistantState.update { it.copy(inputText = "", outputText = "", error = null, status = "") }
             try {
+                duck.begin(dev.frizz.tablet.audio.DuckMode.of(s.duckMode))   // first: before the chime, the mic and any network work
+                wake.stop() // joins the wake thread -> AudioRecord released; only then does the session mic open
+                sounds.stopSpeaking()
+                gate.clear()
+                // The session mic starts NOW, long before the socket is ready: speech is buffered (10 s) and flushed after setupComplete.
+                val muteWhileSpeaking = s.muteWhileSpeaking
+                val ok = mic.start(
+                    onChunk = { buf, len -> if (!(muteWhileSpeaking && player.isPlaying)) gate.offer(buf, len) },
+                    onLevel = { lvl -> AssistantState.micLevel.value = lvl },
+                )
+                if (!ok) { fail("Microphone unavailable.", speak = true); return@launch }
+                gate.mask(sounds.chime(true))          // the chime must not reach Gemini as speech
+                screens.onConversationStart()
+                AssistantState.update { it.copy(inputText = "", outputText = "", error = null, status = "", phase = Phase.LISTENING) }
                 runSession()
             } finally {
-                mic.stop(); player.stop()
-                AssistantState.update { it.copy(phase = Phase.IDLE) }
+                mic.stop(); player.stop(); gate.clear(); liveNow = null
+                duck.end()                           // restores the music stream and releases focus, whatever ended the session
+                AssistantState.update { it.copy(phase = if (it.phase == Phase.ERROR) it.phase else Phase.IDLE) }
                 AssistantState.micLevel.value = 0f; AssistantState.outLevel.value = 0f
                 sessionRunning = false
                 sounds.chime(false)
+                synchronized(pendingText) { pendingText.clear() }
+                screens.onConversationEnd()
                 startWake()
                 flushReminders()
+                prefetcher.onSessionEnded()          // refill the one cached session now that this one is over
             }
         }
     }
@@ -258,13 +344,29 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         }
     }
 
+    private suspend fun fetchFresh(exclude: String?): SessionInfo = hub.getSession(exclude)
+
     private suspend fun runOnce(attempt: Int, excludeKey: String?): End {
         val s = settings.current
         val ch = Channel<Ev>(Channel.UNLIMITED)
-        val live = LiveSession(hub.http)
-        AssistantState.update { it.copy(phase = Phase.CONNECTING) }
+        val t0 = sessionT0
+        var liveTmp = LiveSession(hub.http)
+        // No "Connecting": the user is already being heard (the mic is open and buffering), so the screen says Listening.
+        AssistantState.update { it.copy(phase = if (it.phase == Phase.ERROR) it.phase else Phase.LISTENING) }
 
-        val info = try { hub.getSession(excludeKey) } catch (e: HubException) {
+        // 1) the session: the prefetched one if there is one (never on a retry / key switch), else a fresh one
+        val taken = if (attempt == 0 && excludeKey == null) prefetcher.take() else null
+        var cached = taken != null
+        var fetchMs = 0L
+        var info: SessionInfo
+        try {
+            if (taken != null) info = taken.info
+            else {
+                val f0 = SystemClock.elapsedRealtime()
+                info = fetchFresh(excludeKey)
+                fetchMs = SystemClock.elapsedRealtime() - f0
+            }
+        } catch (e: HubException) {
             if (e.code == 401) fail("Hub rejected the device key.", speak = true)
             else if (e.code == 503 && e.message.orEmpty().contains("rate limited", ignoreCase = true))
                 fail("All Gemini keys are rate limited right now.", speak = true)
@@ -272,33 +374,60 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
             else fail("I can't reach the hub.", speak = true)
             return End.DONE
         }
-        toolTargets = info.toolTargets
 
-        try {
-            live.connect(info.wsUrl, info.setup, object : LiveListener {
-                override fun onServerMessage(msg: ServerMessage) { ch.trySend(Ev.Msg(msg)) }
-                override fun onClosed(code: Int, reason: String, error: Throwable?) { ch.trySend(Ev.Closed(code, reason, error)) }
-            })
-        } catch (e: LiveException) {
-            Log.w(TAG, "live connect failed: ${e.message}")
-            if (KeyErrors.isReportable(e.code, e.message)) return End.SWITCH_KEY(info.keyId, e.message.orEmpty(), e.code, info.model)
-            if (attempt < MAX_RECONNECTS) return End.RECONNECT
-            fail("Couldn't connect to Gemini: ${e.message}", speak = true)
-            return End.DONE
+        // 2) the socket; a cached session that fails to open is dropped and ONE fresh session is fetched, silently
+        val listener = object : LiveListener {
+            override fun onServerMessage(msg: ServerMessage) { ch.trySend(Ev.Msg(msg)) }
+            override fun onClosed(code: Int, reason: String, error: Throwable?) { ch.trySend(Ev.Closed(code, reason, error)) }
         }
+        var freshRetried = false
+        while (true) {
+            toolTargets = info.toolTargets
+            val setup = SessionText.withDate(info.setup, SessionText.dateLine(System.currentTimeMillis()))
+            try {
+                liveTmp.connect(info.wsUrl, setup, listener)
+                break
+            } catch (e: LiveException) {
+                Log.w(TAG, "live connect failed (cached=$cached): ${e.message}")
+                liveTmp.close()
+                if (cached && !freshRetried) {
+                    freshRetried = true; cached = false
+                    val reportable = KeyErrors.isReportable(e.code, e.message)
+                    if (reportable) reportKey(End.SWITCH_KEY(info.keyId, e.message.orEmpty(), e.code, info.model))
+                    val f0 = SystemClock.elapsedRealtime()
+                    try { info = fetchFresh(if (reportable) info.keyId else null) } catch (h: HubException) {
+                        fail("I can't reach the hub.", speak = true); return End.DONE
+                    }
+                    fetchMs = SystemClock.elapsedRealtime() - f0
+                    liveTmp = LiveSession(hub.http)
+                    continue
+                }
+                if (KeyErrors.isReportable(e.code, e.message)) return End.SWITCH_KEY(info.keyId, e.message.orEmpty(), e.code, info.model)
+                if (attempt < MAX_RECONNECTS) return End.RECONNECT
+                fail("Couldn't connect to Gemini: ${e.message}", speak = true)
+                return End.DONE
+            }
+        }
+        val live = liveTmp
+        liveNow = live
+        val timings = SessionTimings(
+            at = System.currentTimeMillis(), fetchMs = if (cached) null else fetchMs, cached = cached,
+            socketOpenMs = (live.openedAt - t0).takeIf { live.openedAt > 0 }, setupCompleteMs = (live.setupAt - t0).takeIf { live.setupAt > 0 },
+            serverTiming = info.serverTiming,
+        )
+        AssistantState.timings.value = timings
+        Log.i(TAG, "session start: ${timings.summary()} serverTiming=${info.serverTiming}")
 
+        // 3) flush: tapped text first, then the buffered speech in order, then live audio
         player.onLevel = { lvl -> AssistantState.outLevel.value = lvl }
         player.start()
-        val muteWhileSpeaking = s.muteWhileSpeaking
-        val ok = mic.start(
-            onChunk = { buf, len ->
-                if (!(muteWhileSpeaking && player.isPlaying)) live.sendAudio(buf, len)
-            },
-            onLevel = { lvl -> AssistantState.micLevel.value = lvl },
-        )
-        if (!ok) { live.close(); fail("Microphone unavailable.", speak = true); return End.DONE }
+        synchronized(pendingText) { while (pendingText.isNotEmpty()) live.sendText(pendingText.removeFirst()) }
+        val sock = live
+        gate.attach { b, l -> sock.sendAudio(b, l) }
 
-        var lastActivity = SystemClock.elapsedRealtime()
+        var lastActivity = SystemClock.elapsedRealtime()      // idle time counts from setupComplete, never from the connection phase
+        activityTouch = 0L
+        var firstAudioLogged = false
         var lastInputAt = 0L
         var newTurn = false
         var turnComplete = false
@@ -306,7 +435,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         var toolsInFlight = 0
         var endRequestedAt = 0L
         val idleMs = s.idleTimeoutSec.coerceIn(5, 60) * 1000L
-        AssistantState.update { it.copy(phase = Phase.LISTENING) }
+        AssistantState.update { it.copy(phase = if (it.phase == Phase.ERROR) it.phase else Phase.LISTENING) }
 
         fun beginTurnIfNeeded() {
             if (newTurn) {
@@ -321,9 +450,12 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
             try {
                 for (ev in ch) {
                     val now = SystemClock.elapsedRealtime()
+                    if (activityTouch > lastActivity) lastActivity = activityTouch
                     when (ev) {
                         is Ev.Msg -> {
                             val m = ev.m
+                            if (m.inputTranscription != null || m.audio.isNotEmpty() || m.outputTranscription != null ||
+                                m.toolCalls.isNotEmpty() || m.turnComplete || m.interrupted) gate.serverContent()
                             m.error?.let { err ->
                                 if (KeyErrors.isReportable(0, err)) return@coroutineScope End.SWITCH_KEY(info.keyId, err, 0, info.model)
                             }
@@ -341,6 +473,11 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                                 beginTurnIfNeeded()
                                 outputStarted = true; lastActivity = now; turnComplete = false
                                 m.audio.forEach { player.write(it) }
+                                if (!firstAudioLogged) {
+                                    firstAudioLogged = true
+                                    val ft = AssistantState.timings.value?.copy(firstAudioMs = now - t0)
+                                    if (ft != null) { AssistantState.timings.value = ft; Log.i(TAG, "first audio: ${ft.summary()}") }
+                                }
                                 AssistantState.update { it.copy(phase = Phase.SPEAKING) }
                             }
                             m.outputTranscription?.let { t ->
@@ -367,7 +504,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                         is Ev.ToolDone -> {
                             toolsInFlight = (toolsInFlight - ev.outcomes.size).coerceAtLeast(0)
                             lastActivity = now
-                            ev.outcomes.forEach { o -> o.ui?.let { showCard(it) } }
+                            ev.outcomes.forEach { o -> o.ui?.let { c -> if (!screens.handleCard(c)) showCard(c) } }
                             if (ev.outcomes.any { it.endSession } && endRequestedAt == 0L) endRequestedAt = now
                             if (toolsInFlight == 0 && AssistantState.state.value.phase == Phase.THINKING)
                                 AssistantState.update { it.copy(phase = Phase.LISTENING) }
@@ -410,7 +547,8 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
             } finally {
                 ticker.cancel()
                 jobs.forEach { it.cancel() }
-                mic.stop()
+                gate.detach()           // the mic keeps running: buffered / unacknowledged speech survives a reconnect or key switch
+                if (liveNow === live) liveNow = null
                 live.close()
                 player.stop()
                 ch.close()
@@ -427,6 +565,8 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
             r.result != null -> r.result
             else -> buildJsonObject { put("ok", true) }
         }
+        if (name == "manage_panels") screens.refreshPinned()
+        duck.noteTool(name)
         return ToolOutcome(resp, r.ui)
     }
 

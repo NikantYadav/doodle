@@ -35,7 +35,9 @@ class LifeOSError(Exception):
 
 
 def base_url() -> str:
-    u = (config.env("LIFEOS_URL") or "").rstrip("/")
+    u = (config.env("LIFEOS_URL") or "").strip().rstrip("/")
+    if u and "://" not in u:
+        u = "https://" + u  # pasted without the scheme ("my-app.vercel.app")
     p = urlparse(u)
     if p.scheme == "https" or (p.scheme == "http" and p.hostname in ("localhost", "127.0.0.1")):
         return u

@@ -263,3 +263,15 @@ def test_guest_mode_blocks_lifeos(client, monkeypatch):
     assert "lifeos_read" in owner["tool_targets"] and "lifeos_read" not in guest["tool_targets"]
     assert "LifeOS" in owner["setup"]["systemInstruction"]["parts"][0]["text"].replace("lifeos", "LifeOS")
     assert "read only" not in guest["setup"]["systemInstruction"]["parts"][0]["text"]
+
+
+def test_base_url_adds_missing_https(monkeypatch):
+    import pytest
+    from plugins.lifeos import client
+    for raw in ("life.example.app", " life.example.app/ ", "https://life.example.app/"):
+        monkeypatch.setenv("LIFEOS_URL", raw)
+        assert client.base_url() == "https://life.example.app"
+    for bad in ("", "http://life.example.app", "ftp://life.example.app"):
+        monkeypatch.setenv("LIFEOS_URL", bad)
+        with pytest.raises(client.LifeOSError):
+            client.base_url()

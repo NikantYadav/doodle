@@ -57,12 +57,15 @@ fun Orb(
     size: Dp,
     modifier: Modifier = Modifier,
     animate: Boolean = true,
+    /** Mood colour: pulls the orb toward it (never in the error state). */
+    tint: Color? = null,
     micLevel: StateFlow<Float> = AssistantState.micLevel,
     outLevel: StateFlow<Float> = AssistantState.outLevel,
 ) {
     val pal = LocalPalette.current
-    val core by animateColorAsState(pal.orbCore.getValue(phase), tween(700), label = "core")
-    val glow by animateColorAsState(pal.orbGlow.getValue(phase), tween(700), label = "glow")
+    val mood = tint?.takeIf { phase != Phase.ERROR }
+    val core by animateColorAsState(pal.orbCore.getValue(phase).let { if (mood != null) lerpColor(it, mood, 0.8f) else it }, tween(700), label = "core")
+    val glow by animateColorAsState(pal.orbGlow.getValue(phase).let { if (mood != null) lerpColor(it, mood, 0.7f) else it }, tween(700), label = "glow")
     val sim = remember { OrbSim() }
     var frame by remember { mutableLongStateOf(0L) }
     val phaseNow by rememberUpdatedState(phase)

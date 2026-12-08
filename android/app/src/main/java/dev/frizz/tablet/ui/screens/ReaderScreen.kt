@@ -60,7 +60,7 @@ fun ReaderScreen(a: Screen.Article, ui: UiState, textSp: Int, onTextSp: (Int) ->
         hyphens = Hyphens.Auto, lineBreak = LineBreak.Paragraph,
     )
     ScreenChrome(
-        title = UrlPolicy.host(a.url).ifBlank { "Reader" }, ui = ui, onClose = { handler?.closeScreen() },
+        title = UrlPolicy.host(a.url).ifBlank { "Reader" }, ui = ui, onClose = { handler?.dismissScreen() },
         actions = {
             ChromeButton("A−", { onTextSp((textSp - 2).coerceAtLeast(16)) })
             ChromeButton("A+", { onTextSp((textSp + 2).coerceAtMost(40)) })

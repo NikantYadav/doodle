@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.frizz.tablet.R
+import dev.frizz.tablet.data.HomeAccent
 import dev.frizz.tablet.data.Settings
 import dev.frizz.tablet.service.Phase
 
@@ -40,7 +41,7 @@ val Manrope: FontFamily = FontFamily(
 
 /** Colours that differ between the dark and the light theme. No purple, violet, indigo, magenta or pink anywhere. */
 @Immutable
-class FrizzPalette(
+data class FrizzPalette(
     val isLight: Boolean,
     val bg: Color,
     val text: Color,
@@ -102,7 +103,7 @@ val LightPalette = FrizzPalette(
     isLight = true,
     bg = Color(0xFFF1F3F2),
     text = Color(0xFF151818),
-    textDim = Color(0xFF555E5D),
+    textDim = Color(0xFF4B5554),
     textFaint = Color(0xFF8E9897),
     glass = Color(0xFFFFFFFF),
     control = Color(0xFFE3E7E6),
@@ -156,11 +157,23 @@ private fun typography(): Typography {
     )
 }
 
+/** The palette with the user's home accent (set_home) applied: accent, the listening orb and its aurora follow it. */
+fun FrizzPalette.withHomeAccent(a: HomeAccent): FrizzPalette {
+    if (a == HomeAccent.DEFAULT) return this
+    val c = Color(if (isLight) a.light else a.dark)
+    return copy(
+        accent = c,
+        orbCore = orbCore + (Phase.LISTENING to c),
+        orbGlow = orbGlow + (Phase.LISTENING to lerpColor(c, bg, 0.4f)),
+        aurora = aurora + (AuroraMood.LISTENING to listOf(c, lerpColor(c, bg, 0.3f), lerpColor(c, Color.White, 0.15f))),
+    )
+}
+
 @Composable
-fun FrizzTheme(theme: String = Settings.THEME_DARK, content: @Composable () -> Unit) {
+fun FrizzTheme(theme: String = Settings.THEME_DARK, accent: HomeAccent = HomeAccent.DEFAULT, content: @Composable () -> Unit) {
     val light = resolveLight(theme)
-    val p = if (light) LightPalette else DarkPalette
-    val scheme = materialScheme(light)
+    val p = (if (light) LightPalette else DarkPalette).withHomeAccent(accent)
+    val scheme = materialScheme(p)
     CompositionLocalProvider(LocalPalette provides p) {
         MaterialTheme(colorScheme = scheme, typography = typography()) {
             CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides p.text, content = content)
@@ -169,8 +182,10 @@ fun FrizzTheme(theme: String = Settings.THEME_DARK, content: @Composable () -> U
 }
 
 /** Every Material slot is set here: any slot left out falls back to Material's own purple baseline (buttons, switches, sliders). */
-fun materialScheme(light: Boolean): androidx.compose.material3.ColorScheme {
-    val p = if (light) LightPalette else DarkPalette
+fun materialScheme(light: Boolean) = materialScheme(if (light) LightPalette else DarkPalette)
+
+fun materialScheme(p: FrizzPalette): androidx.compose.material3.ColorScheme {
+    val light = p.isLight
     val on = if (light) Color.White else Color(0xFF0B1513)
     val second = if (light) Color(0xFF557089) else Color(0xFF8197AD)
     val soft = if (light) Color(0xFFDCE3E1) else Color(0xFF2A3331)

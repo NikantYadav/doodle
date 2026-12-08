@@ -107,3 +107,44 @@ fun BellGlyph(color: Color, size: Dp) {
         drawCircle(color, s * 0.07f, Offset(s * 0.5f, s * 0.86f))
     }
 }
+
+/** Icon of a panel item (`icon` field): the weather glyphs plus wind and moon. */
+@Composable
+fun ItemIcon(icon: dev.frizz.tablet.net.PanelIcon, size: Dp, modifier: Modifier = Modifier) {
+    val pal = LocalPalette.current
+    when (icon) {
+        dev.frizz.tablet.net.PanelIcon.SUN -> WeatherIcon(Kind.CLEAR, size, modifier)
+        dev.frizz.tablet.net.PanelIcon.CLOUD -> WeatherIcon(Kind.CLOUDY, size, modifier)
+        dev.frizz.tablet.net.PanelIcon.RAIN -> WeatherIcon(Kind.RAIN, size, modifier)
+        dev.frizz.tablet.net.PanelIcon.SNOW -> WeatherIcon(Kind.SNOW, size, modifier)
+        dev.frizz.tablet.net.PanelIcon.STORM -> WeatherIcon(Kind.STORM, size, modifier)
+        dev.frizz.tablet.net.PanelIcon.FOG -> WeatherIcon(Kind.FOG, size, modifier)
+        dev.frizz.tablet.net.PanelIcon.WIND -> {
+            val c = if (pal.isLight) Color(0xFF6B7978) else Color(0xFFCDD4D3)
+            Canvas(modifier.size(size)) {
+                val s = this.size.minDimension; val sw = s * 0.06f
+                fun line(y: Float, x0: Float, x1: Float, curl: Float) {
+                    val p = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(s * x0, s * y); lineTo(s * x1, s * y)
+                        arcTo(androidx.compose.ui.geometry.Rect(Offset(s * x1 - s * curl, s * y - s * curl * 2), Size(s * curl * 2, s * curl * 2)), 90f, -240f, false)
+                    }
+                    drawPath(p, c, style = Stroke(sw, cap = StrokeCap.Round))
+                }
+                line(0.38f, 0.14f, 0.62f, 0.10f); line(0.58f, 0.14f, 0.74f, 0.09f)
+                drawLine(c, Offset(s * 0.14f, s * 0.76f), Offset(s * 0.5f, s * 0.76f), sw, StrokeCap.Round)
+            }
+        }
+        dev.frizz.tablet.net.PanelIcon.MOON -> {
+            val c = if (pal.isLight) Color(0xFF8A7A3A) else Color(0xFFE8D9A0)
+            Canvas(modifier.size(size)) {
+                val s = this.size.minDimension
+                val moon = androidx.compose.ui.graphics.Path.combine(
+                    androidx.compose.ui.graphics.PathOperation.Difference,
+                    androidx.compose.ui.graphics.Path().apply { addOval(androidx.compose.ui.geometry.Rect(Offset(s * 0.2f, s * 0.2f), Size(s * 0.6f, s * 0.6f))) },
+                    androidx.compose.ui.graphics.Path().apply { addOval(androidx.compose.ui.geometry.Rect(Offset(s * 0.38f, s * 0.12f), Size(s * 0.56f, s * 0.56f))) },
+                )
+                drawPath(moon, c)
+            }
+        }
+    }
+}

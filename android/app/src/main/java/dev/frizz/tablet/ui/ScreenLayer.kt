@@ -10,7 +10,6 @@ import dev.frizz.tablet.data.Settings
 import dev.frizz.tablet.service.Screen
 import dev.frizz.tablet.service.UiBus
 import dev.frizz.tablet.service.UiState
-import dev.frizz.tablet.ui.screens.DisplayScreen
 import dev.frizz.tablet.ui.screens.PanelScreen
 import dev.frizz.tablet.ui.screens.ReaderScreen
 import dev.frizz.tablet.ui.screens.VideoScreen
@@ -22,7 +21,6 @@ private fun key(s: Screen?): String = when (s) {
     is Screen.Article -> "a:${s.url}:${s.title}"
     is Screen.Web -> "w:${s.url}"
     is Screen.PanelView -> "p:${s.panel.id}"
-    is Screen.Display -> "display"
     null -> "none"
 }
 
@@ -30,7 +28,6 @@ private fun key(s: Screen?): String = when (s) {
 @Composable
 fun ScreenLayer(ui: UiState, settings: Settings, onTextSp: (Int) -> Unit) {
     val handler = UiBus.handler
-    val light = LocalPalette.current.isLight
     AnimatedContent(
         targetState = ui.screen, contentKey = ::key, label = "screen",
         transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(200)) },
@@ -40,7 +37,6 @@ fun ScreenLayer(ui: UiState, settings: Settings, onTextSp: (Int) -> Unit) {
             is Screen.Article -> ReaderScreen(s, ui, settings.readerTextSp, onTextSp, handler)
             is Screen.Web -> WebScreen(s, ui, handler)
             is Screen.PanelView -> PanelScreen(s, ui, handler)
-            is Screen.Display -> DisplayScreen(s, ui, light, handler)
             null -> {}
         }
     }

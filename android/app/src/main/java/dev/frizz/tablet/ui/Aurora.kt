@@ -1,6 +1,7 @@
 package dev.frizz.tablet.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,12 +36,15 @@ fun moodOf(phase: Phase) = when (phase) {
  * more is invisible) and only invalidates DRAW, never composition. [animate]=false freezes it (screen-off friendly).
  */
 @Composable
-fun AuroraBackground(mood: AuroraMood, tint: Color?, animate: Boolean, modifier: Modifier = Modifier) {
+fun AuroraBackground(mood: AuroraMood, tint: Color?, animate: Boolean, modifier: Modifier = Modifier, moodTint: Color? = null) {
     val pal = LocalPalette.current
     val cols = pal.aurora.getValue(mood)
-    val c0 by animateColorAsState(tint?.let { if (pal.isLight) lerpColor(it, Color.White, 0.55f) else it } ?: cols[0], tween(1800), label = "a0")
-    val c1 by animateColorAsState(cols[1], tween(1800), label = "a1")
-    val c2 by animateColorAsState(cols[2], tween(1800), label = "a2")
+    // An answer mood (never while the screen shows an error) wins over the album tint and recolours the whole aurora.
+    val shown = moodTint?.let { if (pal.isLight) lerpColor(it, Color.White, 0.2f) else it }
+    val c0 by animateColorAsState(shown ?: tint?.let { if (pal.isLight) lerpColor(it, Color.White, 0.55f) else it } ?: cols[0], tween(1800), label = "a0")
+    val c1 by animateColorAsState(shown?.let { lerpColor(it, pal.bg, 0.35f) } ?: cols[1], tween(1800), label = "a1")
+    val c2 by animateColorAsState(shown?.let { lerpColor(it, pal.bg, 0.15f) } ?: cols[2], tween(1800), label = "a2")
+    val alpha by animateFloatAsState(if (shown != null) (pal.auroraAlpha * MoodColors.boost(pal.isLight)).coerceAtMost(1f) else pal.auroraAlpha, tween(1800), label = "aa")
     var t by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(animate) {
         while (animate) { delay(66); t += 0.066f / 45f } // one full cycle ~45 s
@@ -51,7 +55,7 @@ fun AuroraBackground(mood: AuroraMood, tint: Color?, animate: Boolean, modifier:
             drawRect(pal.bg)
             val w = size.width; val h = size.height
             val r = max(w, h) * 0.62f
-            val a = pal.auroraAlpha
+            val a = alpha
             fun blob(c: Color, cx: Float, cy: Float, rad: Float) {
                 translate(cx, cy) {
                     drawCircle(Brush.radialGradient(listOf(c.copy(alpha = a), c.copy(alpha = a * 0.35f), Color.Transparent), Offset.Zero, rad), rad, Offset.Zero)

@@ -106,7 +106,7 @@ fun VideoScreen(v: Screen.Video, ui: UiState, handler: UiHandler?) {
     }
 
     ScreenChrome(
-        title = v.title.ifBlank { "Video" }, ui = ui, onClose = { handler?.closeScreen() }, showBar = !v.fullscreen,
+        title = v.title.ifBlank { "Video" }, ui = ui, onClose = { handler?.dismissScreen() }, showBar = !v.fullscreen,
         actions = { if (!v.fullscreen) ChromeButton("Full screen", { handler?.toggleVideoFullscreen() }) else ChromeButton("Exit full screen", { handler?.toggleVideoFullscreen() }) },
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {

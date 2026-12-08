@@ -29,14 +29,15 @@ data class UiState(
     /** Spoken text of a hub reminder that is currently on screen (full-screen alert until dismissed). */
     val reminder: String? = null,
     val weather: Weather? = null,
-    /** Full-screen thing on top of the home screen (video, article, web page, panel, generated app); null = home. */
+    /** Full-screen thing on top of the home screen (video, article, web page, expanded panel); null = home. */
     val screen: Screen? = null,
     val pinnedPanels: List<Panel> = emptyList(),
     val guest: Boolean = false,
     /** True while the on-screen video is playing (reported by the player). */
     val videoPlaying: Boolean = false,
-) {
-}
+    /** Answer elements (or just a mood) on the normal screen; see [AnswerLogic]. Never a full-screen [screen]. */
+    val answer: Answer? = null,
+)
 
 /** Full-screen content. [nonce] changes when the same content is re-opened so players restart. */
 sealed interface Screen {
@@ -45,8 +46,6 @@ sealed interface Screen {
     data class Web(val url: String, val title: String) : Screen
     data class PanelView(val panel: Panel, val updatedAt: Long = 0) : Screen
 
-    /** Whatever Frizz drew with `display`: a complete HTML document (theme still "auto"); a new one replaces it in place. */
-    data class Display(val title: String, val html: String) : Screen
 }
 
 /** Hub-side timings of the last session start, shown in Settings > About. All values are ms since the wake event. */

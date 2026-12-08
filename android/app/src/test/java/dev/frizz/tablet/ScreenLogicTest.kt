@@ -5,7 +5,6 @@ import dev.frizz.tablet.media.MediaCommand
 import dev.frizz.tablet.media.VideoResumePolicy
 import dev.frizz.tablet.net.Accent
 import dev.frizz.tablet.net.FrizzJson
-import dev.frizz.tablet.display.DisplayLogic
 import dev.frizz.tablet.net.HubParsing
 import dev.frizz.tablet.net.PanelParsing
 import dev.frizz.tablet.net.SectionKind
@@ -50,13 +49,9 @@ class ScreenLogicTest {
         val p = HubParsing.parseUiCard(obj("""{"type":"panel","panel":{"title":"P","sections":[]}}"""))!!
         assertEquals("panel", p.type); assertEquals("P", p.panel!!.title)
         assertEquals("text", HubParsing.parseUiCard(obj("""{"type":"panel","panel":5}"""))!!.type)
-        val d = HubParsing.parseUiCard(obj("""{"type":"display","title":"Solar system","html":"<!DOCTYPE html><html data-theme=\"auto\"><body><p>x</p></body></html>"}"""))!!
-        assertEquals("display", d.type); assertTrue(d.html!!.contains("data-theme")); assertEquals("Solar system", d.title)
-        // empty, missing or oversized html falls back to a text card with the title
-        assertEquals("text", HubParsing.parseUiCard(obj("""{"type":"display","title":"x","html":""}"""))!!.type)
-        assertEquals("text", HubParsing.parseUiCard(obj("""{"type":"display","title":"x"}"""))!!.type)
-        val big = HubParsing.parseUiCard(obj("""{"type":"display","title":"Big","html":"${"x".repeat(DisplayLogic.MAX_HTML + 1)}"}"""))!!
-        assertEquals("text", big.type); assertEquals("Big", big.title); assertNull(big.html)
+        // the removed `display` card is shown as a plain text card with its title (no html is kept anywhere)
+        val d = HubParsing.parseUiCard(obj("""{"type":"display","title":"Solar system","html":"<html></html>"}"""))!!
+        assertEquals("text", d.type); assertEquals("Solar system", d.title)
         // an unknown card with extra fields (an old hub's "app" card) is not rendered as anything special
         assertEquals("app", HubParsing.parseUiCard(obj("""{"type":"app","app_id":"a","title":"x"}"""))!!.type)
         assertEquals("list", HubParsing.parseUiCard(obj("""{"type":"list","items":["a",2]}"""))!!.type)
@@ -126,6 +121,25 @@ class ScreenLogicTest {
         override fun media(cmd: MediaCommand) { log += "media:${cmd.action}:${cmd.seconds}" }
         override fun closeScreen() { log += "close" }
         override fun setGuestMode(on: Boolean) { log += "guest:$on" }
+        var home = dev.frizz.tablet.data.HomeLook(); var theme = "dark"
+        override fun setHome(args: JsonObject): dev.frizz.tablet.data.HomeResult {
+            val r = dev.frizz.tablet.data.HomeLogic.apply(home, theme, args)
+            if (r.ok) { home = r.look; theme = r.theme; log += "home" }
+            return r
+        }
+    }
+
+    @Test fun setHomeToolStoresAndReports() {
+        val h = FakeHost(); val t = ScreenTools(h)
+        val ok = t.execute("set_home", obj("""{"clock":"large","position":"right","accent":"amber"}"""))
+        assertEquals("true", ok.response["ok"]!!.jsonPrimitive.content); assertFalse(ok.endSession)
+        val look = ok.response["look"] as JsonObject
+        assertEquals("large", look["clock"]!!.jsonPrimitive.content); assertEquals("right", look["position"]!!.jsonPrimitive.content)
+        assertEquals("amber", look["accent"]!!.jsonPrimitive.content); assertEquals("dark", look["theme"]!!.jsonPrimitive.content)
+        assertEquals("false", t.execute("set_home", obj("""{"accent":"purple"}""")).response["ok"]!!.jsonPrimitive.content)
+        assertEquals(1, h.log.count { it == "home" })
+        assertEquals(dev.frizz.tablet.tools.ToolTarget.DEVICE, dev.frizz.tablet.tools.ToolRouter.targetFor("set_home", emptyMap()))
+        assertTrue("set_home" in ScreenTools.NAMES)
     }
 
     @Test fun screenToolsDispatch() {

@@ -32,6 +32,33 @@ object DemoData {
     val habits = p("""{"id":"habits","title":"Today's habits","subtitle":"3 of 5 done","accent":"green","sections":[
       {"kind":"checklist","items":[{"title":"Morning run","done":true},{"title":"Read 20 pages","done":true},{"title":"No sugar","done":true},{"title":"Meditate"},{"title":"Journal"}]}]}""")
 
+    // ---- answer elements (same JSON the hub sends for show_panel) ----
+    val weather = p("""{"id":"weather-berlin","title":"Berlin today","subtitle":"Partly cloudy, light wind from the west","mood":"sunny","accent":"amber","sections":[
+      {"kind":"hero","items":[{"title":"Partly cloudy","value":"21°","detail":"High 24°, low 15°. Feels like 20°.","icon":"sun"}]},
+      {"kind":"tiles","title":"Next days","items":[{"title":"Tue","value":"23°","detail":"Sunny","icon":"sun"},{"title":"Wed","value":"19°","detail":"Rain","icon":"rain"},{"title":"Thu","value":"17°","detail":"Showers","icon":"rain"},{"title":"Fri","value":"22°","detail":"Windy","icon":"wind"},{"title":"Sat","value":"25°","detail":"Clear","icon":"sun"}]},
+      {"kind":"stats","width":"half","title":"Right now","items":[{"title":"Humidity","value":"54%"},{"title":"Wind","value":"12 km/h"}]},
+      {"kind":"bars","width":"half","title":"Chance of rain","items":[{"title":"Tue","number":10,"max":100,"value":"10%"},{"title":"Wed","number":70,"max":100,"value":"70%"},{"title":"Thu","number":80,"max":100,"value":"80%"}]}]}""")
+
+    val compare = p("""{"id":"laptops","title":"ThinkPad or MacBook?","subtitle":"Three laptops for travelling","mood":"cool","accent":"blue","sections":[
+      {"kind":"compare","columns":["Battery","Weight","Verdict"],"items":[
+        {"title":"ThinkPad X1","value":"€1,450","cells":["14 h","1.1 kg","Best keyboard"]},
+        {"title":"MacBook Air","value":"€1,199","cells":["18 h","1.2 kg","Quiet and quick"]},
+        {"title":"Framework 13","value":"€1,099","cells":["11 h","1.3 kg","Repairable"]}]},
+      {"kind":"text","title":"My pick","text":"The MacBook Air if you mostly travel and want one charge to last the day; the ThinkPad if you type a lot."}]}""")
+
+    val dinner = p("""{"id":"shakshuka","title":"Shakshuka","subtitle":"Serves two, 25 minutes","mood":"warm","accent":"amber","sections":[
+      {"kind":"stats","width":"half","items":[{"title":"Time","value":"25 min"},{"title":"Serves","value":"2"}]},
+      {"kind":"list","width":"half","title":"Ingredients","items":[{"title":"Eggs","value":"4"},{"title":"Tinned tomatoes","value":"400 g"},{"title":"Red pepper","value":"1"},{"title":"Cumin and paprika","value":"1 tsp each"}]},
+      {"kind":"steps","title":"Method","items":[{"title":"Soften the pepper and onion","detail":"Eight minutes in olive oil on medium heat."},{"title":"Add spices and tomatoes","detail":"Simmer until thick, about ten minutes."},{"title":"Crack in the eggs","detail":"Cover and cook until the whites are set."}]},
+      {"kind":"actions","items":[{"title":"Start a 10 minute timer","say":"Set a timer for 10 minutes"}]}]}""")
+
+    val schedule = p("""{"id":"today","title":"Your day","subtitle":"Three things and a free evening","mood":"calm","accent":"teal","sections":[
+      {"kind":"timeline","title":"Today","items":[{"value":"09:30","title":"Standup","detail":"Room 4, ten minutes"},{"value":"13:00","title":"Lunch with Mira","detail":"The place on Kastanienallee"},{"value":"16:30","title":"Dentist","detail":"Bring the insurance card"},{"value":"19:00","title":"Free evening"}]},
+      {"kind":"checklist","width":"half","title":"Before you leave","items":[{"title":"Insurance card","done":true},{"title":"Charge the laptop"},{"title":"Umbrella"}]},
+      {"kind":"progress","width":"half","title":"This week","items":[{"title":"Workouts","number":2,"max":4},{"title":"Reading","number":120,"max":200,"value":"120 of 200 pages"}]}]}""")
+
+    val answers = mapOf("weather" to weather, "compare" to compare, "recipe" to dinner, "schedule" to schedule)
+
     val pinned = listOf(trip, habits, week)
 
     val articleText = """It is a strange feature of modern life that the things we use most are the things we notice least. A well-made chair disappears under the person sitting in it. A good typeface disappears under the words it carries. Only when something goes wrong, when the chair wobbles or the letters crowd each other, do we remember that somebody once had to decide.

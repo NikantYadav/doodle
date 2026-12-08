@@ -198,6 +198,10 @@ fun SettingsScreen(store: SettingsStore, onRequestMic: () -> Unit, onClose: () -
                     listOf("Dark" to Settings.THEME_DARK, "Light" to Settings.THEME_LIGHT, "System" to Settings.THEME_SYSTEM), live.theme,
                 ) { store.save(store.current.copy(theme = it)) }
                 ToggleRow("24-hour clock", use24h) { use24h = it }
+                Text("Home look: clock ${live.home.clock.key}, ${live.home.position.key}, accent ${live.home.accent.key}. Frizz changes it when you ask.", fontSize = 14.sp, color = pal.textDim)
+                OutlinedButton(onClick = { store.save(store.current.copy(home = dev.frizz.tablet.data.HomeLook(), theme = Settings.THEME_DARK)) }, modifier = Modifier.height(52.dp)) {
+                    Text("Reset home look", fontSize = 16.sp)
+                }
             }
             Sec.Audio -> {
                 ToggleRow("Mute mic while Frizz speaks (prevents echo)", muteWhileSpeaking) { muteWhileSpeaking = it }

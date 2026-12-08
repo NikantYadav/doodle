@@ -9,7 +9,16 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 
-enum class SectionKind { TEXT, LIST, CHECKLIST, STATS, TABLE, PROGRESS, TIMELINE, STEPS, IMAGE, BARS, ACTIONS }
+enum class SectionKind { TEXT, LIST, CHECKLIST, STATS, TABLE, PROGRESS, TIMELINE, STEPS, IMAGE, BARS, ACTIONS, HERO, TILES, COMPARE }
+
+/** Colour mood of an answer (CONTRACT.md "Adaptive screen"). Unknown or missing = NEUTRAL. */
+enum class Mood { NEUTRAL, WARM, COOL, FRESH, SUNNY, CALM, ALERT }
+
+/** Optional hint of a section: the tablet decides when missing. */
+enum class SectionWidth { HALF, FULL }
+
+/** Icons an item may carry; anything else is dropped at parse time. */
+enum class PanelIcon { SUN, CLOUD, RAIN, SNOW, STORM, FOG, WIND, MOON }
 
 enum class Accent { BLUE, TEAL, VIOLET, AMBER, ROSE, GREEN }
 
@@ -24,6 +33,7 @@ data class PanelItem(
     val done: Boolean = false,
     val cells: List<String> = emptyList(),
     val say: String = "",
+    val icon: PanelIcon? = null,
 )
 
 data class PanelSection(
@@ -34,6 +44,7 @@ data class PanelSection(
     val image: String = "",
     val columns: List<String> = emptyList(),
     val items: List<PanelItem> = emptyList(),
+    val width: SectionWidth? = null,
 )
 
 data class Panel(
@@ -42,7 +53,11 @@ data class Panel(
     val subtitle: String = "",
     val accent: Accent = Accent.BLUE,
     val sections: List<PanelSection> = emptyList(),
+    val mood: Mood = Mood.NEUTRAL,
 ) {
+    /** Checklists and steps are things people come back to: their answer stays longer on the home screen. */
+    val sticky: Boolean get() = sections.any { it.kind == SectionKind.CHECKLIST || it.kind == SectionKind.STEPS }
+
     /** Returns a copy with one checklist item toggled (srcIndex addressing). */
     fun withChecked(section: Int, item: Int, done: Boolean): Panel = copy(sections = sections.map { s ->
         if (s.srcIndex != section) s else s.copy(items = s.items.map { if (it.srcIndex == item) it.copy(done = done) else it })
@@ -83,7 +98,23 @@ object PanelParsing {
         "image" -> SectionKind.IMAGE
         "bars" -> SectionKind.BARS
         "actions" -> SectionKind.ACTIONS
+        "hero" -> SectionKind.HERO
+        "tiles" -> SectionKind.TILES
+        "compare" -> SectionKind.COMPARE
         else -> SectionKind.LIST // "list" and every unknown kind
+    }
+
+    fun moodOf(s: String?): Mood = when (s?.trim()?.lowercase()) {
+        "warm" -> Mood.WARM; "cool" -> Mood.COOL; "fresh" -> Mood.FRESH; "sunny" -> Mood.SUNNY; "calm" -> Mood.CALM; "alert" -> Mood.ALERT
+        else -> Mood.NEUTRAL
+    }
+
+    fun widthOf(s: String?): SectionWidth? = when (s?.trim()?.lowercase()) { "half" -> SectionWidth.HALF; "full" -> SectionWidth.FULL; else -> null }
+
+    fun iconOf(s: String?): PanelIcon? = when (s?.trim()?.lowercase()) {
+        "sun" -> PanelIcon.SUN; "cloud" -> PanelIcon.CLOUD; "rain" -> PanelIcon.RAIN; "snow" -> PanelIcon.SNOW
+        "storm" -> PanelIcon.STORM; "fog" -> PanelIcon.FOG; "wind" -> PanelIcon.WIND; "moon" -> PanelIcon.MOON
+        else -> null
     }
 
     fun accentOf(s: String?): Accent = when (s?.trim()?.lowercase()) {
@@ -102,7 +133,7 @@ object PanelParsing {
             srcIndex = i, title = str(e["title"]), detail = str(e["detail"]), value = str(e["value"]),
             number = num(e["number"]), max = num(e["max"]), done = bool(e["done"]),
             cells = (e["cells"] as? JsonArray)?.take(MAX_COLUMNS)?.map { str(it) } ?: emptyList(),
-            say = str(e["say"]),
+            say = str(e["say"]), icon = iconOf(str(e["icon"])),
         )
         prim(e) != null -> PanelItem(srcIndex = i, title = str(e))
         else -> null
@@ -114,7 +145,7 @@ object PanelParsing {
         return PanelSection(
             srcIndex = i, kind = kindOf(str(o["kind"])), title = str(o["title"]), text = str(o["text"]), image = str(o["image"]),
             columns = (o["columns"] as? JsonArray)?.take(MAX_COLUMNS)?.map { str(it) } ?: emptyList(),
-            items = items,
+            items = items, width = widthOf(str(o["width"])),
         )
     }
 
@@ -125,7 +156,7 @@ object PanelParsing {
         val title = str(o["title"])
         if (sections.isEmpty() && title.isEmpty()) return null
         val id = slug(str(o["id"])).ifEmpty { slug(title) }.ifEmpty { "panel" }
-        return Panel(id, title.ifEmpty { "Panel" }, str(o["subtitle"]), accentOf(str(o["accent"])), sections)
+        return Panel(id, title.ifEmpty { "Panel" }, str(o["subtitle"]), accentOf(str(o["accent"])), sections, moodOf(str(o["mood"])))
     }
 
     /** Fraction 0..1 for progress / bars. [scale] = fallback max (largest value in a bars section). */

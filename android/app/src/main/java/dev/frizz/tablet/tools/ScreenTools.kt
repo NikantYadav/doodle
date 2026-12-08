@@ -16,12 +16,14 @@ interface ScreenHost {
     fun media(cmd: MediaCommand)
     fun closeScreen()
     fun setGuestMode(on: Boolean)
+    /** set_home: validates, stores and applies at once (see [dev.frizz.tablet.data.HomeLogic]). */
+    fun setHome(args: JsonObject): dev.frizz.tablet.data.HomeResult
 }
 
-/** Device tools of CONTRACT.md "New device tools": open_url, media_control, close_screen, set_guest_mode. */
+/** Device tools of CONTRACT.md "New device tools" (open_url, media_control, close_screen, set_guest_mode) and "Home look" (set_home). */
 class ScreenTools(private val host: ScreenHost) {
     companion object {
-        val NAMES = setOf("open_url", "media_control", "close_screen", "set_guest_mode")
+        val NAMES = setOf("open_url", "media_control", "close_screen", "set_guest_mode", "set_home")
         const val GUEST_OFF_ERROR = "Turn guest mode off in Settings"
     }
 
@@ -57,6 +59,11 @@ class ScreenTools(private val host: ScreenHost) {
                 false -> ToolOutcome(errorJson(GUEST_OFF_ERROR))
                 null -> ToolOutcome(errorJson("on (true/false) is required"))
             }
+        }
+        "set_home" -> {
+            val r = host.setHome(args)
+            if (r.ok) ToolOutcome(buildJsonObject { put("ok", true); put("look", dev.frizz.tablet.data.HomeLogic.toJson(r.look, r.theme)) })
+            else ToolOutcome(errorJson(r.error ?: "Nothing to change"))
         }
         else -> ToolOutcome(errorJson("Unknown tool: $name"))
     }

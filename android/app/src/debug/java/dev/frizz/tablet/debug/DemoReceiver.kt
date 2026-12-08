@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import dev.frizz.tablet.data.SettingsStore
+import dev.frizz.tablet.net.PanelParsing
 import dev.frizz.tablet.net.UiCard
 import dev.frizz.tablet.service.AssistantState
 import dev.frizz.tablet.service.Phase
@@ -21,7 +22,10 @@ import kotlin.math.sin
 /**
  * Debug-only: force UI states for screenshots.
  * adb shell am broadcast -n dev.frizz.tablet/.debug.DemoReceiver -a dev.frizz.tablet.debug.DEMO --es state speaking [--es theme light] ...
- * state: idle | idle_full | listening | thinking | speaking | speaking_card | error | alarm | reminder
+ * state: idle | idle_full | listening | thinking | speaking | speaking_card | error | alarm | reminder | reader | video | web | panel_* | pinned ...
+ *   ans_<weather|compare|recipe|schedule>[_talk]   answer elements while idle / while talking (extra `mood` overrides the mood)
+ *   sheet_video                                    answer over a playing video;  mood_<warm|cool|fresh|sunny|calm|alert>[_talk]  mood only
+ *   extra `home` = "clock=large,position=right,..." applies set_home first (same logic as the tool); `reset_home` resets it
  * extras: shot <name> (PixelCopy to files/shots/<name>.png; pull with run-as), theme dark|light|system, , hub (url; also sets a dummy device key), use24h (bool)
  */
 class DemoReceiver : BroadcastReceiver() {
@@ -38,6 +42,14 @@ class DemoReceiver : BroadcastReceiver() {
         i.getStringExtra("hub")?.let { s = s.copy(hubUrl = it, deviceKey = s.deviceKey.ifBlank { "demo" }) }
         if (s != store.current) store.save(s)
 
+        if (i.getBooleanExtra("reset_home", false)) { s = store.current.copy(home = dev.frizz.tablet.data.HomeLook()); store.save(s) }
+        i.getStringExtra("home")?.let { h ->
+            val args = kotlinx.serialization.json.JsonObject(h.split(',').filter { '=' in it }.associate { kv ->
+                val (k, v) = kv.split('=', limit = 2); k.trim() to kotlinx.serialization.json.JsonPrimitive(v.trim())
+            })
+            val r = dev.frizz.tablet.data.HomeLogic.apply(store.current.home, store.current.theme, args)
+            if (r.ok) { store.save(store.current.copy(home = r.look, theme = r.theme)) } else android.util.Log.w("DemoReceiver", "home: ${r.error}")
+        }
         i.getStringExtra("shot")?.let { DemoHooks.shot(it) }
         i.getStringExtra("guest")?.let { g -> s = s.copy(guestMode = g == "1"); store.save(s) }
         val st = i.getStringExtra("state") ?: return
@@ -52,8 +64,25 @@ class DemoReceiver : BroadcastReceiver() {
         AssistantState.update {
             val base = it.copy(phase = Phase.IDLE, card = null, timers = emptyList(), alarmRinging = false, reminder = null, error = null,
                 inputText = "", outputText = "", weather = weather, hubReachable = true, wakeWordActive = true, wakeWordLabel = "Hey Jarvis", status = "",
-                screen = null, pinnedPanels = emptyList(), guest = false)
-            when (st) {
+                screen = null, pinnedPanels = emptyList(), guest = false, answer = null)
+            val talk = st.endsWith("_talk")
+            val key = st.removeSuffix("_talk")
+            fun answerOf(name: String, screenOpen: Boolean = false): dev.frizz.tablet.service.Answer {
+                val panel = DemoData.answers.getValue(name)
+                val mood = i.getStringExtra("mood")?.let { PanelParsing.moodOf(it) } ?: panel.mood
+                return dev.frizz.tablet.service.Answer(panel.copy(mood = mood), mood, now, if (talk) null else now, sheetOpen = screenOpen)
+            }
+            val talking = base.copy(phase = Phase.SPEAKING, inputText = "What's the weather like?", outputText = "It is 21 degrees and partly cloudy in Berlin. Rain on Wednesday and Thursday.")
+            val custom: dev.frizz.tablet.service.UiState? = when {
+                key.startsWith("ans_") -> (if (talk) talking else base).copy(answer = answerOf(key.removePrefix("ans_")), timers = timers.take(1))
+                key == "sheet_video" -> base.copy(phase = Phase.SPEAKING, outputText = "Here is the forecast.", screen = Screen.Video(i.getStringExtra("vid") ?: "jNQXAC9IVRw", "Me at the zoo", "jawed", null), answer = answerOf("weather", true))
+                key.startsWith("mood_") -> {
+                    val m = PanelParsing.moodOf(key.removePrefix("mood_"))
+                    (if (talk) talking else base).copy(answer = dev.frizz.tablet.service.Answer(null, m, now, if (talk) null else now))
+                }
+                else -> null
+            }
+            custom ?: when (st) {
                 "idle_full" -> base.copy(card = music, timers = timers)
                 "idle_timer" -> base.copy(timers = timers)
                 "listening" -> base.copy(phase = Phase.LISTENING, inputText = "What's on my shopping")
@@ -74,8 +103,6 @@ class DemoReceiver : BroadcastReceiver() {
                 "video" -> base.copy(screen = Screen.Video(i.getStringExtra("vid") ?: "jNQXAC9IVRw", "Me at the zoo", "jawed", null))
                 "video_talking" -> base.copy(phase = Phase.SPEAKING, outputText = "Paused. What would you like?", screen = Screen.Video(i.getStringExtra("vid") ?: "jNQXAC9IVRw", "Me at the zoo", "jawed", null))
                 "web" -> base.copy(screen = Screen.Web("https://example.com/", "Example"))
-                "display" -> base.copy(screen = Screen.Display("Solar system", ctx.assets.open("demo/display_solar.html").bufferedReader().readText()))
-                "display_talking" -> base.copy(phase = Phase.SPEAKING, outputText = "That's the inner solar system.", screen = Screen.Display("Solar system", ctx.assets.open("demo/display_solar.html").bufferedReader().readText()))
                 "alarm" -> base.copy(alarmRinging = true, card = UiCard("text", "Timer done", "Pasta timer is finished"))
                 "reminder" -> base.copy(reminder = "Call mum at six")
                 else -> base

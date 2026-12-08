@@ -183,7 +183,7 @@ class NowPlayingCoordinator(
         val res = withTimeoutOrNull(4_000) { engine.state.first { keyOf(it) == key && it !is LyricsState.Loading } }
         return when (res) {
             is LyricsState.Ready -> {
-                if (AssistantState.state.value.screen != null) UiBus.handler?.closeScreen()
+                if (AssistantState.state.value.screen != null) UiBus.handler?.dismissScreen()
                 LyricsToolResult.Shown(synced = res.lyrics.hasSynced && tracker.state.value?.clock?.syncable == true)
             }
             null -> LyricsToolResult.Shown(synced = false)          // still loading: the screen fills in when it arrives

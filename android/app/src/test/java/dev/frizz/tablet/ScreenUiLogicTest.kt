@@ -1,6 +1,5 @@
 package dev.frizz.tablet
 
-import dev.frizz.tablet.display.DisplayLogic
 import dev.frizz.tablet.net.FrizzJson
 import dev.frizz.tablet.net.PanelParsing
 import dev.frizz.tablet.ui.listRowSay
@@ -60,32 +59,5 @@ class ScreenUiLogicTest {
         val h = youtubeEmbedHtml("dQw4w9WgXcQ")
         assertTrue(h.contains("https://www.youtube.com/iframe_api")); assertTrue(h.contains("origin:'https://dev.frizz.tablet'"))
         assertTrue(h.contains("videoId:'dQw4w9WgXcQ'")); assertTrue(h.contains("autoplay:1")); assertTrue(h.contains("onError"))
-    }
-
-    @Test fun displayThemeIsAppliedToTheRoot() {
-        val h = "<!DOCTYPE html><html lang=\"en\" data-theme=\"auto\"><head></head><body><p data-theme=\"auto\">x</p></body></html>"
-        val light = DisplayLogic.applyTheme(h, "light")
-        assertTrue(light.contains("<html lang=\"en\" data-theme=\"light\">")); assertTrue(light.contains("<p data-theme=\"auto\">"))   // only the root
-        assertTrue(DisplayLogic.applyTheme(h, "dark").contains("data-theme=\"dark\""))
-        assertTrue(DisplayLogic.applyTheme(h, "whatever").contains("data-theme=\"dark\""))
-        assertTrue(DisplayLogic.applyTheme("<html data-theme='auto'>", "light").contains("data-theme=\"light\""))
-        assertTrue(DisplayLogic.applyTheme("<html>", "light").contains("<html data-theme=\"light\">"))   // a root without the attribute gets it
-        assertEquals("<p>fragment</p>", DisplayLogic.applyTheme("<p>fragment</p>", "light"))
-    }
-
-    @Test fun displayDocumentIsSanitised() {
-        val d = DisplayLogic.document("<!doctype html><html data-theme=\"auto\"><head><link rel=\"dns-prefetch\" href=\"//a.b\"><base href=\"https://x/\">" +
-            "<meta http-equiv=\"refresh\" content=\"0;url=https://x\"><link rel=preconnect href=https://y></head><body>hi</body></html>", "light")
-        assertFalse(d.contains("dns-prefetch")); assertFalse(d.contains("<base")); assertFalse(d.contains("refresh")); assertFalse(d.contains("preconnect"))
-        assertTrue(d.startsWith("<!doctype html>")); assertTrue(d.contains("data-theme=\"light\""))
-    }
-
-    @Test fun displayPolicyAndLimits() {
-        for (k in listOf("default-src 'none'", "style-src 'unsafe-inline'", "img-src data:", "script-src 'none'", "connect-src 'none'", "frame-src 'none'", "form-action 'none'", "base-uri 'none'"))
-            assertTrue(k, DisplayLogic.CSP.contains(k))
-        assertFalse(DisplayLogic.CSP.contains("allow-scripts"))
-        assertTrue(DisplayLogic.usable("<html></html>")); assertFalse(DisplayLogic.usable("  ")); assertFalse(DisplayLogic.usable(null))
-        assertTrue(DisplayLogic.usable("x".repeat(DisplayLogic.MAX_HTML))); assertFalse(DisplayLogic.usable("x".repeat(DisplayLogic.MAX_HTML + 1)))
-        assertFalse(DisplayLogic.usable("é".repeat(DisplayLogic.MAX_HTML / 2 + 1)))     // bytes, not characters
     }
 }

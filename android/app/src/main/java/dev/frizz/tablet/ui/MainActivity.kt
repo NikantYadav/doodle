@@ -8,7 +8,11 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -44,7 +48,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by store.flow.collectAsStateWithLifecycle()
-            FrizzTheme(settings.theme) {
+            FrizzTheme(settings.theme, settings.home.accent) {
                 val ui by AssistantState.state.collectAsStateWithLifecycle()
                 var showSettings by remember { mutableStateOf(!store.current.configured) }
                 // Always the normal screen at the SYSTEM brightness. Only an explicit set_brightness (voice) may change the window.
@@ -54,9 +58,10 @@ class MainActivity : ComponentActivity() {
                     window.attributes = lp
                 }
 
-                androidx.activity.compose.BackHandler(enabled = ui.screen != null && !showSettings) {
+                androidx.activity.compose.BackHandler(enabled = (ui.screen != null || ui.answer != null) && !showSettings) {
                     val sc = ui.screen
-                    if (sc is dev.frizz.tablet.service.Screen.Video && sc.fullscreen) UiBus.handler?.toggleVideoFullscreen() else UiBus.handler?.closeScreen()
+                    val sheet = dev.frizz.tablet.service.AnswerLogic.sheetVisible(ui.answer, sc != null)
+                    if (!sheet && sc is dev.frizz.tablet.service.Screen.Video && sc.fullscreen) UiBus.handler?.toggleVideoFullscreen() else UiBus.handler?.back()
                 }
                 if (showSettings) {
                     androidx.activity.compose.BackHandler(enabled = store.current.configured) { showSettings = false }
@@ -69,7 +74,18 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 } else if (ui.screen != null) {
-                    ScreenLayer(ui, settings) { sp -> store.save(store.current.copy(readerTextSp = sp)) }
+                    Box(Modifier.fillMaxSize()) {
+                        ScreenLayer(ui, settings) { sp -> store.save(store.current.copy(readerTextSp = sp)) }
+                        // The answer over an open video / article / page / panel view: a sheet until closed or the conversation ends.
+                        val sheet = dev.frizz.tablet.service.AnswerLogic.sheetVisible(ui.answer, true)
+                        val shown = remember { arrayOfNulls<dev.frizz.tablet.service.Answer>(1) }
+                        if (sheet) shown[0] = ui.answer
+                        androidx.compose.animation.AnimatedVisibility(
+                            sheet, Modifier.align(Alignment.BottomCenter),
+                            enter = androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(380)) { it } + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(300)),
+                            exit = androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(300)) { it } + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(250)),
+                        ) { (ui.answer?.takeIf { it.panel != null } ?: shown[0])?.let { AnswerSheet(it, UiBus.handler) } }
+                    }
                 } else {
                     AmbientScreen(
                         state = ui,

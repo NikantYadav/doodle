@@ -48,7 +48,7 @@ fun WebScreen(w: Screen.Web, ui: UiState, handler: UiHandler?) {
     val ref = remember { arrayOfNulls<WebView>(1) }
     BackHandler(enabled = canBack) { ref[0]?.goBack() }
     ScreenChrome(
-        title = host.ifBlank { "Web" }, ui = ui, onClose = { handler?.closeScreen() },
+        title = host.ifBlank { "Web" }, ui = ui, onClose = { handler?.dismissScreen() },
         actions = { if (w.title.isNotBlank()) androidx.compose.material3.Text(w.title.take(60), color = pal.textDim, fontSize = 16.sp, maxLines = 1) },
     ) {
         Box(Modifier.fillMaxSize().background(pal.bg)) {

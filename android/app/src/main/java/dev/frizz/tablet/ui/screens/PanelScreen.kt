@@ -10,6 +10,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -63,6 +64,7 @@ import dev.frizz.tablet.net.SectionKind
 import dev.frizz.tablet.service.Screen
 import dev.frizz.tablet.service.UiHandler
 import dev.frizz.tablet.service.UiState
+import dev.frizz.tablet.ui.ItemIcon
 import dev.frizz.tablet.ui.LocalPalette
 import java.util.Locale
 
@@ -72,6 +74,9 @@ fun sectionWeight(s: PanelSection): Int = 2 + when (s.kind) {
     SectionKind.IMAGE -> 8
     SectionKind.STATS -> (s.items.size + 2) / 3 * 2
     SectionKind.ACTIONS -> (s.items.size + 3) / 4 * 2
+    SectionKind.HERO -> 5
+    SectionKind.TILES -> 5
+    SectionKind.COMPARE -> 8
     SectionKind.TABLE -> s.items.size
     else -> s.items.size * 2 + (if (s.text.isNotEmpty()) s.text.length / 70 + 1 else 0)
 }
@@ -91,6 +96,7 @@ fun panelSummary(p: Panel): String {
         SectionKind.CHECKLIST -> if (s.items.isNotEmpty()) return "${s.items.count { it.done }} of ${s.items.size} done"
         SectionKind.STATS -> s.items.firstOrNull()?.let { return listOf(it.value.ifBlank { it.number?.let(::fmtNum).orEmpty() }, it.title).filter { x -> x.isNotBlank() }.joinToString("  ") }
         SectionKind.TEXT -> if (s.text.isNotBlank()) return s.text
+        SectionKind.HERO -> s.items.firstOrNull()?.let { return listOf(it.value, it.title).filter { x -> x.isNotBlank() }.joinToString("  ") }
         else -> s.items.firstOrNull { it.title.isNotBlank() }?.let { return it.title }
     }
     return ""
@@ -112,7 +118,7 @@ fun PanelScreen(sc: Screen.PanelView, ui: UiState, handler: UiHandler?) {
     val pal = LocalPalette.current
     val p = sc.panel
     val accent = accentColor(p.accent, pal.isLight)
-    ScreenChrome(title = p.title, ui = ui, onClose = { handler?.closeScreen() }) {
+    ScreenChrome(title = p.title, ui = ui, onClose = { handler?.dismissScreen() }) {
         PanelContent(p, sc.updatedAt, handler, Modifier.fillMaxSize(), accent)
     }
 }
@@ -151,11 +157,21 @@ fun PanelContent(p: Panel, updatedAt: Long, handler: UiHandler?, modifier: Modif
     }
 }
 
+/** One section as a quiet card (a hero has no card: its big number sits straight on the screen). Shared by answers, sheets and the full view. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SectionCard(panelId: String, s: PanelSection, accent: Color, flash: Float, handler: UiHandler?) {
+fun SectionCard(panelId: String, s: PanelSection, accent: Color, flash: Float, handler: UiHandler?) {
     val pal = LocalPalette.current
     val shape = RoundedCornerShape(26.dp)
+    if (s.kind == SectionKind.HERO) { HeroBlock(s, accent, handler); return }
+    // tiles and options are cards themselves: no card around a card
+    if (s.kind == SectionKind.TILES || s.kind == SectionKind.COMPARE) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (s.title.isNotBlank()) Text(s.title.uppercase(), fontSize = 14.sp, letterSpacing = 2.2.sp, fontWeight = FontWeight.SemiBold, color = accent, modifier = Modifier.padding(start = 8.dp))
+            if (s.kind == SectionKind.TILES) TilesRow(s, accent, handler) else CompareView(s, accent, handler)
+        }
+        return
+    }
     Box(
         Modifier.fillMaxWidth().clip(shape).background(pal.glass)
             .then(if (flash > 0.01f) Modifier.border(2.dp, accent.copy(alpha = 0.85f * flash), shape) else Modifier)
@@ -187,6 +203,9 @@ private fun SectionCard(panelId: String, s: PanelSection, accent: Color, flash: 
                     val cap = s.text.ifBlank { s.items.firstOrNull()?.title.orEmpty() }
                     if (cap.isNotBlank()) Text(cap, fontSize = 18.sp, color = pal.textDim)
                 }
+                SectionKind.TILES -> TilesRow(s, accent, handler)
+                SectionKind.COMPARE -> CompareView(s, accent, handler)
+                SectionKind.HERO -> {}
                 SectionKind.ACTIONS -> FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     s.items.forEach { ActionPill(it, accent, handler) }
                 }
@@ -344,4 +363,85 @@ private fun ActionPill(it: PanelItem, accent: Color, handler: UiHandler?) {
         Modifier.heightIn(min = 56.dp).clip(RoundedCornerShape(28.dp)).background(accent).clickable(enabled = it.say.isNotBlank()) { handler?.say(it.say) }.padding(horizontal = 26.dp),
         contentAlignment = Alignment.Center,
     ) { Text(it.title.ifBlank { it.say }, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = if (pal.isLight) Color.White else Color(0xFF08100F), maxLines = 1) }
+}
+
+/** One large value (the first item): "21°", a caption, a small line and an optional icon. */
+@Composable
+private fun HeroBlock(s: PanelSection, accent: Color, handler: UiHandler?) {
+    val pal = LocalPalette.current
+    val it = s.items.firstOrNull() ?: return
+    val v = it.shownValue().ifBlank { it.title }
+    val size = when { v.length <= 5 -> 104.sp; v.length <= 9 -> 76.sp; else -> 56.sp }
+    Row(Modifier.fillMaxWidth().then(sayable(it, handler)).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        it.icon?.let { ic -> ItemIcon(ic, 104.dp); Spacer(Modifier.width(24.dp)) }
+        Column(Modifier.weight(1f)) {
+            if (s.title.isNotBlank()) Text(s.title.uppercase(), fontSize = 14.sp, letterSpacing = 2.2.sp, fontWeight = FontWeight.SemiBold, color = accent)
+            Crossfade(v, label = "hero") { x -> Text(x, fontSize = size, fontWeight = FontWeight.Light, color = pal.text, maxLines = 1, lineHeight = size) }
+            if (it.value.isNotBlank() && it.title.isNotBlank()) Text(it.title, fontSize = 30.sp, fontWeight = FontWeight.Medium, color = pal.text, maxLines = 2)
+            if (it.detail.isNotBlank()) Text(it.detail, fontSize = 22.sp, color = pal.textDim, maxLines = 2, lineHeight = 30.sp)
+        }
+    }
+}
+
+/** A horizontal row of small tiles (a forecast): title, icon, value, detail. Scrolls sideways when they would get too narrow. */
+@Composable
+private fun TilesRow(s: PanelSection, accent: Color, handler: UiHandler?) {
+    val items = s.items.take(8)
+    if (items.isEmpty()) return
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth / items.size >= 104.dp) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            items.forEach { Tile(it, accent, handler, Modifier.weight(1f)) }
+        } else Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            items.forEach { Tile(it, accent, handler, Modifier.width(112.dp)) }
+        }
+    }
+}
+
+@Composable
+private fun Tile(it: PanelItem, accent: Color, handler: UiHandler?, modifier: Modifier) {
+    val pal = LocalPalette.current
+    Column(
+        modifier.clip(RoundedCornerShape(20.dp)).background(accent.copy(alpha = if (pal.isLight) 0.10f else 0.13f)).then(sayable(it, handler)).padding(horizontal = 6.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(it.title, fontSize = 19.sp, fontWeight = FontWeight.Medium, color = pal.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        it.icon?.let { ic -> ItemIcon(ic, 52.dp) }
+        Text(it.shownValue(), fontSize = 30.sp, fontWeight = FontWeight.Medium, color = pal.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (it.detail.isNotBlank()) Text(it.detail, fontSize = 16.sp, color = pal.textDim, maxLines = 2, textAlign = TextAlign.Center, lineHeight = 21.sp)
+    }
+}
+
+/** 2 to 4 options side by side (2x2 or stacked when narrow): option, headline, then its points labelled by `columns`. */
+@Composable
+private fun CompareView(s: PanelSection, accent: Color, handler: UiHandler?) {
+    val items = s.items.take(4)
+    if (items.isEmpty()) return
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val perRow = when { maxWidth >= 190.dp * items.size -> items.size; maxWidth >= 380.dp -> 2; else -> 1 }
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items.chunked(perRow).forEach { row ->
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { Option(it, s.columns, accent, handler, Modifier.weight(1f).fillMaxHeight()) }
+                    repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Option(it: PanelItem, labels: List<String>, accent: Color, handler: UiHandler?, modifier: Modifier) {
+    val pal = LocalPalette.current
+    Column(modifier.clip(RoundedCornerShape(22.dp)).background(pal.control).then(sayable(it, handler)).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(it.title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = accent, maxLines = 2)
+        val head = it.shownValue()
+        if (head.isNotBlank()) Text(head, fontSize = 34.sp, fontWeight = FontWeight.Light, color = pal.text, maxLines = 2, lineHeight = 40.sp)
+        if (it.detail.isNotBlank()) Text(it.detail, fontSize = 17.sp, color = pal.textDim, maxLines = 2)
+        it.cells.forEachIndexed { i, c ->
+            Column(Modifier.padding(top = 4.dp)) {
+                labels.getOrNull(i)?.takeIf { l -> l.isNotBlank() }?.let { l -> Text(l.uppercase(), fontSize = 13.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.SemiBold, color = pal.textDim, maxLines = 1) }
+                Text(c, fontSize = 20.sp, color = pal.text, lineHeight = 26.sp)
+            }
+        }
+    }
 }

@@ -45,7 +45,7 @@ import dev.frizz.tablet.ui.tailText
 /** Accent colours of panels (names are the contract's; VIOLET maps to a neutral grey, never purple), tuned separately for the dark and the light theme. */
 fun accentColor(a: Accent, light: Boolean): Color = if (light) when (a) {
     Accent.BLUE -> Color(0xFF456580); Accent.TEAL -> Color(0xFF0C7A6C); Accent.VIOLET -> Color(0xFF55605F)
-    Accent.AMBER -> Color(0xFF9A6200); Accent.ROSE -> Color(0xFFB3423A); Accent.GREEN -> Color(0xFF1A8A5A)
+    Accent.AMBER -> Color(0xFF9A6200); Accent.ROSE -> Color(0xFFB3423A); Accent.GREEN -> Color(0xFF167A50)
 } else when (a) {
     Accent.BLUE -> Color(0xFF8FA8C0); Accent.TEAL -> Color(0xFF45C2AE); Accent.VIOLET -> Color(0xFFB0B8B7)
     Accent.AMBER -> Color(0xFFE0A540); Accent.ROSE -> Color(0xFFE07468); Accent.GREEN -> Color(0xFF4CBF86)

@@ -30,6 +30,8 @@ data class Settings(
     val lyricsAuto: Boolean = true,
     /** Lyrics timing shift in ms (-3000..3000): positive = lyrics later (Bluetooth speakers lag). */
     val lyricsOffsetMs: Int = 0,
+    /** Home screen look, changed by the set_home tool or reset in Settings > Display. */
+    val home: HomeLook = HomeLook(),
 ) {
     val configured: Boolean get() = hubUrl.isNotBlank() && deviceKey.isNotBlank()
     val wakeWordEnabled: Boolean get() = wakeWord != WakeModels.OFF
@@ -68,6 +70,13 @@ class SettingsStore private constructor(ctx: Context) {
         readerTextSp = prefs.getInt("readerTextSp", 22).coerceIn(16, 40),
         lyricsAuto = prefs.getBoolean("lyricsAuto", true),
         lyricsOffsetMs = prefs.getInt("lyricsOffsetMs", 0).coerceIn(-3000, 3000),
+        home = HomeLook(
+            clock = HomeLogic.clockOf(prefs.getString("homeClock", null)),
+            position = HomeLogic.positionOf(prefs.getString("homePosition", null)),
+            weather = prefs.getBoolean("homeWeather", true), greeting = prefs.getBoolean("homeGreeting", true),
+            date = prefs.getBoolean("homeDate", true), pinned = prefs.getBoolean("homePinned", true),
+            accent = HomeLogic.accentOf(prefs.getString("homeAccent", null)),
+        ),
     )
 
     fun save(s: Settings) {
@@ -85,6 +94,10 @@ class SettingsStore private constructor(ctx: Context) {
             .putInt("readerTextSp", s.readerTextSp.coerceIn(16, 40))
             .putBoolean("lyricsAuto", s.lyricsAuto)
             .putInt("lyricsOffsetMs", s.lyricsOffsetMs.coerceIn(-3000, 3000))
+            .putString("homeClock", s.home.clock.key).putString("homePosition", s.home.position.key)
+            .putBoolean("homeWeather", s.home.weather).putBoolean("homeGreeting", s.home.greeting)
+            .putBoolean("homeDate", s.home.date).putBoolean("homePinned", s.home.pinned)
+            .putString("homeAccent", s.home.accent.key)
             .apply()
         _flow.value = load()
     }

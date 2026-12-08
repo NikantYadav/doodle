@@ -2,12 +2,15 @@ package dev.frizz.tablet.service
 
 import android.os.SystemClock
 import android.util.Log
+import dev.frizz.tablet.data.HomeLogic
+import dev.frizz.tablet.data.HomeResult
 import dev.frizz.tablet.data.SettingsStore
 import dev.frizz.tablet.media.MediaAction
 import dev.frizz.tablet.media.MediaCommand
 import dev.frizz.tablet.media.VideoMicPolicy
 import dev.frizz.tablet.media.VideoResumePolicy
 import dev.frizz.tablet.net.HubClient
+import dev.frizz.tablet.net.Mood
 import dev.frizz.tablet.net.Panel
 import dev.frizz.tablet.net.UiCard
 import dev.frizz.tablet.tools.ScreenHost
@@ -25,7 +28,7 @@ object MediaBus {
 }
 
 /**
- * Owns everything that is shown full screen (video, article, web page, panel, display) and the pinned items of the
+ * Owns everything that is shown full screen (video, article, web page, expanded panel), the answer elements of the normal screen and the pinned items of the
  * home screen. Runs on the service scope; the composables only read [AssistantState] and call [UiHandler].
  */
 class ScreenManager(
@@ -64,8 +67,8 @@ class ScreenManager(
                 if (text.isBlank() && card.url != null) openUrl(card.url, card.title.orEmpty())
                 else setScreen(Screen.Article(card.title.orEmpty(), card.subtitle.orEmpty(), card.image, card.url, text))
             }
-            "panel" -> openPanel(card.panel ?: return false)
-            "display" -> setScreen(Screen.Display(card.title.orEmpty(), card.html ?: return false))
+            "panel" -> showAnswer(card.panel ?: return false)
+            "mood" -> showMood(card.mood ?: Mood.NEUTRAL)
             else -> return false
         }
         return true
@@ -91,8 +94,70 @@ class ScreenManager(
         }
         MediaBus.commands.tryEmit(cmd)
     }
-    override fun closeScreen() { setScreen(null) }
+    override fun closeScreen() { closeNext() }
     override fun setGuestMode(on: Boolean) { settings.save(settings.current.copy(guestMode = on)) }
+    override fun setHome(args: kotlinx.serialization.json.JsonObject): HomeResult {
+        val cur = settings.current
+        val r = HomeLogic.apply(cur.home, cur.theme, args)
+        if (r.ok) settings.save(cur.copy(home = r.look, theme = r.theme))
+        return r
+    }
+
+    // ---- answer elements ---------------------------------------------------------------------------------
+
+    private val now get() = System.currentTimeMillis()
+    private fun updateAnswer(f: (Answer?) -> Answer?) = AssistantState.update { it.copy(answer = f(it.answer)) }
+    private var expiryJob: Job? = null
+
+    /** show_panel: native elements on the normal screen (a panel with the same id updates in place). */
+    fun showAnswer(panel: Panel) {
+        val t = now
+        AssistantState.update { it.copy(answer = AnswerLogic.show(it.answer, panel, t, conversing, screenOpen = it.screen != null)) }
+        startExpiry()
+    }
+
+    /** `mood` card: only tint the screen. */
+    fun showMood(mood: Mood) { updateAnswer { AnswerLogic.mood(it, mood, now, conversing) }; startExpiry() }
+
+    /** The elements were touched (scroll, tap): restarts their idle timeout. */
+    override fun touchAnswer() {
+        val a = AssistantState.state.value.answer ?: return
+        if (now - a.touchedAt > 3000) updateAnswer { AnswerLogic.touch(it, now) }       // throttled: scrolling fires this constantly
+    }
+
+    /** close_screen / Back: the sheet first, then the open screen, then the answer. */
+    private fun closeNext() {
+        val st = AssistantState.state.value
+        when (AnswerLogic.closeStep(st.answer, st.screen != null)) {
+            CloseStep.SHEET -> updateAnswer { it?.copy(sheetOpen = false) }
+            CloseStep.SCREEN -> setScreen(null)
+            CloseStep.ANSWER -> updateAnswer { null }
+            CloseStep.NONE -> {}
+        }
+    }
+    override fun dismissScreen() { setScreen(null) }
+    override fun back() { closeNext() }
+    override fun closeAnswer() { updateAnswer { null } }
+    override fun closeSheet() { updateAnswer { it?.copy(sheetOpen = false) } }
+
+    /** Expand: the elements become the full-screen panel view (no sheet over itself). */
+    override fun expandAnswer() {
+        val p = AssistantState.state.value.answer?.panel ?: return
+        updateAnswer { null }
+        openPanel(p)
+    }
+
+    private fun startExpiry() {
+        if (expiryJob?.isActive == true) return
+        expiryJob = scope.launch {
+            while (true) {
+                delay(10_000)
+                val t = now
+                AssistantState.update { st -> st.answer?.takeIf { AnswerLogic.expired(it, t) }?.let { st.copy(answer = null) } ?: st }
+                if (AssistantState.state.value.answer == null) { expiryJob = null; return@launch }
+            }
+        }
+    }
 
     // ---- UiHandler ---------------------------------------------------------------------------------------
 
@@ -131,6 +196,7 @@ class ScreenManager(
         st.copy(
             screen = if (sc is Screen.PanelView && sc.panel.id == panelId) sc.copy(panel = sc.panel.withChecked(section, item, done)) else sc,
             pinnedPanels = st.pinnedPanels.map { if (it.id == panelId) it.withChecked(section, item, done) else it },
+            answer = st.answer?.let { a -> if (a.panel?.id == panelId) a.copy(panel = a.panel.withChecked(section, item, done), touchedAt = now) else a },
         )
     }
 
@@ -139,6 +205,7 @@ class ScreenManager(
     /** Pause the video while Frizz and the user talk. */
     fun onConversationStart() {
         conversing = true
+        updateAnswer { AnswerLogic.conversationStarted(it) }
         videoMic.onConversationStart()
         val st = AssistantState.state.value
         if (videoPolicy.onConversationStart(st.screen is Screen.Video && st.videoPlaying))
@@ -148,6 +215,7 @@ class ScreenManager(
     /** Resume afterwards unless the user said pause/stop (or closed the video). */
     fun onConversationEnd() {
         conversing = false
+        updateAnswer { AnswerLogic.conversationEnded(it, now) }
         videoMic.onConversationEnd()
         if (videoPolicy.onConversationEnd(screen is Screen.Video)) MediaBus.commands.tryEmit(MediaCommand(MediaAction.PLAY))
     }
@@ -170,12 +238,12 @@ class ScreenManager(
         setScreen(null)
         pinnedJob?.cancel()
         AssistantState.update {
-            it.copy(guest = on, card = null, inputText = "", outputText = "", pinnedPanels = emptyList(), screen = null, videoPlaying = false)
+            it.copy(guest = on, card = null, inputText = "", outputText = "", pinnedPanels = emptyList(), screen = null, videoPlaying = false, answer = null)
         }
         refreshPinned()
     }
 
-    fun shutdown() { pinnedJob?.cancel() }
+    fun shutdown() { pinnedJob?.cancel(); expiryJob?.cancel() }
 
     @Suppress("unused") val isConversing get() = conversing
     @Suppress("unused") private fun host(u: String) = UrlPolicy.host(u)

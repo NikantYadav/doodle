@@ -8,9 +8,12 @@ import dev.frizz.tablet.ui.DarkPalette
 import dev.frizz.tablet.ui.DominantColor
 import dev.frizz.tablet.ui.FrizzPalette
 import dev.frizz.tablet.ui.LightPalette
+import dev.frizz.tablet.ui.MoodColors
+import dev.frizz.tablet.ui.withHomeAccent
 import dev.frizz.tablet.ui.screens.accentColor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -69,5 +72,68 @@ class ColourPolicyTest {
         assertFalse(h in 250.0..345.0)
         val v = maxOf((DominantColor.subdue(0xFFFFFF) shr 16) and 0xFF, 0)
         assertTrue(v <= 0.75 * 255 + 1)
+    }
+
+    // ---- adaptive screen: moods and home accents ----
+
+    private fun lum(c: Color): Double {
+        fun f(v: Float): Double { val x = v.toDouble(); return if (x <= 0.03928) x / 12.92 else Math.pow((x + 0.055) / 1.055, 2.4) }
+        return 0.2126 * f(c.red) + 0.7152 * f(c.green) + 0.0722 * f(c.blue)
+    }
+    private fun contrast(a: Color, b: Color): Double { val l1 = lum(a); val l2 = lum(b); return (maxOf(l1, l2) + 0.05) / (minOf(l1, l2) + 0.05) }
+    private fun hue(c: Color): Pair<Double, Double> = hueSat(((c.red * 255).toInt().shl(16)) or ((c.green * 255).toInt().shl(8)) or (c.blue * 255).toInt())
+    /** Purple, violet, indigo, magenta and pink all sit in 245..350 degrees. */
+    private fun badHue(c: Color): Boolean { val (h, s) = hue(c); return s > 0.08 && h in 245.0..350.0 }
+
+    private val moods = dev.frizz.tablet.net.Mood.values().toList()
+
+    @Test fun noMoodColourIsPurpleOrPink() {
+        for (light in listOf(true, false)) for (m in moods) {
+            MoodColors.tint(m, light)?.let { assertFalse("tint $m light=$light $it", badHue(it)) }
+            MoodColors.accent(m, light)?.let { assertFalse("accent $m light=$light $it", badHue(it)) }
+        }
+        assertNull(MoodColors.tint(dev.frizz.tablet.net.Mood.NEUTRAL, true)); assertNull(MoodColors.accent(dev.frizz.tablet.net.Mood.NEUTRAL, false))
+    }
+
+    @Test fun everyAccentIsFreeOfPurpleAndPink() {
+        for (light in listOf(true, false)) for (a in Accent.values()) assertFalse("$a light=$light", badHue(accentColor(a, light)))
+        for (a in dev.frizz.tablet.data.HomeAccent.values()) if (a != dev.frizz.tablet.data.HomeAccent.DEFAULT) {
+            assertFalse(a.key, badHue(Color(a.dark))); assertFalse(a.key, badHue(Color(a.light)))
+            for (base in listOf(DarkPalette, LightPalette)) {
+                val p = base.withHomeAccent(a)
+                (listOf(p.accent) + p.aurora.values.flatten() + p.orbCore.values + p.orbGlow.values).forEach { assertFalse("${a.key} $it", badHue(it)) }
+                for (g in dev.frizz.tablet.ui.materialScheme(p).let { sc -> sc.javaClass.methods.filter { it.name.startsWith("get") && it.parameterCount == 0 && it.returnType == java.lang.Long.TYPE }.map { it.invoke(sc) as Long } })
+                    assertFalse("${a.key} material $g", purple(Color(g.toULong())))
+            }
+        }
+    }
+
+    @Test fun textStaysReadableOnTheStrongestMoodBackground() {
+        for (p in listOf(DarkPalette, LightPalette)) for (m in moods) {
+            val tint = MoodColors.tint(m, p.isLight) ?: continue
+            val bg = MoodColors.worstBackground(p.bg, tint, p.isLight, p.auroraAlpha)
+            assertTrue("text on $m light=${p.isLight}: ${contrast(p.text, bg)}", contrast(p.text, bg) >= 7.0)
+            assertTrue("dim text on $m light=${p.isLight}: ${contrast(p.textDim, bg)}", contrast(p.textDim, bg) >= 4.5)
+            // the hero caption and header marks use the mood accent straight on that background
+            val acc = MoodColors.accent(m, p.isLight)!!
+            assertTrue("accent on $m bg light=${p.isLight}: ${contrast(acc, bg)}", contrast(acc, bg) >= 4.5)
+            assertTrue("accent on card $m light=${p.isLight}: ${contrast(acc, p.glass)}", contrast(acc, p.glass) >= 4.5)
+        }
+    }
+
+    @Test fun panelAccentTextIsReadableOnCards() {
+        for (p in listOf(DarkPalette, LightPalette)) for (a in Accent.values()) {
+            val c = accentColor(a, p.isLight)
+            assertTrue("$a light=${p.isLight}: ${contrast(c, p.glass)}", contrast(c, p.glass) >= 4.5)
+            assertTrue("$a on bg light=${p.isLight}: ${contrast(c, p.bg)}", contrast(c, p.bg) >= 4.5)
+        }
+    }
+
+    @Test fun baseTextContrastInBothThemes() {
+        for (p in listOf(DarkPalette, LightPalette)) {
+            assertTrue(contrast(p.text, p.bg) >= 12); assertTrue(contrast(p.text, p.glass) >= 12)
+            assertTrue(contrast(p.textDim, p.bg) >= 5.0); assertTrue(contrast(p.textDim, p.glass) >= 5.0)
+            assertTrue(contrast(p.textDim, p.control) >= 4.5)       // compare options and table rows
+        }
     }
 }

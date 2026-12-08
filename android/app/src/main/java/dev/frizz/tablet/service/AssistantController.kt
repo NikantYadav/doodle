@@ -252,9 +252,6 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     /** A song or video is playing because the user asked for it: do not listen to it, do not talk over it, end the conversation. */
     private val roomTaken get() = musicStarted || screens.videoHasTheRoom
 
-    private fun startsMedia(name: String, args: JsonObject) = name == "youtube_play" || name == "media_control" ||
-        dev.frizz.tablet.audio.MusicTools.startsMusic(name, actionOf(args))
-
     private fun actionOf(args: JsonObject) = (args["action"] as? kotlinx.serialization.json.JsonPrimitive)?.content
 
     private fun beginSession() {
@@ -452,9 +449,8 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         var turnComplete = false
         var outputStarted = false
         var toolsInFlight = 0
-        var onlyMedia = false
         var endRequestedAt = 0L
-        var quiet = false          // only media was asked for and it plays now: the reply is shown, not spoken
+        var media = MediaRule.Turn()   // quiet: only media was asked for and it plays now: the reply is shown, not spoken
         val idleMs = s.idleTimeoutSec.coerceIn(5, 60) * 1000L
         AssistantState.update { it.copy(phase = if (it.phase == Phase.ERROR) it.phase else Phase.LISTENING) }
 
@@ -493,13 +489,13 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                             if (m.audio.isNotEmpty()) {
                                 beginTurnIfNeeded()
                                 outputStarted = true; lastActivity = now; turnComplete = false
-                                if (!quiet) m.audio.forEach { player.write(it) }
+                                if (!media.quiet) m.audio.forEach { player.write(it) }
                                 if (!firstAudioLogged) {
                                     firstAudioLogged = true
                                     val ft = AssistantState.timings.value?.copy(firstAudioMs = now - t0)
                                     if (ft != null) { AssistantState.timings.value = ft; Log.i(TAG, "first audio: ${ft.summary()}") }
                                 }
-                                if (!quiet) AssistantState.update { it.copy(phase = Phase.SPEAKING) }
+                                if (!media.quiet) AssistantState.update { it.copy(phase = Phase.SPEAKING) }
                             }
                             m.outputTranscription?.let { t ->
                                 beginTurnIfNeeded()
@@ -510,8 +506,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                             if (m.toolCalls.isNotEmpty()) {
                                 lastActivity = now
                                 toolsInFlight += m.toolCalls.size
-                                onlyMedia = m.toolCalls.all { startsMedia(it.name, it.args) }
-                                quiet = false
+                                media = MediaRule.onToolCalls(media, m.toolCalls.map { MediaRule.Call(it.name, actionOf(it.args)) })
                                 AssistantState.update { it.copy(phase = Phase.THINKING) }
                                 val calls = m.toolCalls
                                 jobs += launch {
@@ -529,9 +524,9 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                             lastActivity = now
                             ev.outcomes.forEach { o -> o.ui?.let { c -> if (!screens.handleCard(c)) showCard(c) } }
                             if (ev.outcomes.any { it.endSession } && endRequestedAt == 0L) endRequestedAt = now
-                            quiet = roomTaken && onlyMedia && toolsInFlight == 0
+                            media = MediaRule.onToolsDone(media, roomTaken, toolsInFlight)
                             if (toolsInFlight == 0 && AssistantState.state.value.phase == Phase.THINKING)
-                                AssistantState.update { it.copy(phase = if (quiet) Phase.IDLE else Phase.LISTENING) }
+                                AssistantState.update { it.copy(phase = if (media.quiet) Phase.IDLE else Phase.LISTENING) }
                         }
                         is Ev.Closed -> {
                             Log.i(TAG, "closed ${ev.code} ${ev.reason}")

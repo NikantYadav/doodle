@@ -6,7 +6,7 @@ import registry
 import session
 from ctx import make_ctx
 
-BUDGET_BYTES = 13_000  # about 12,850 with every plugin on
+BUDGET_BYTES = 14_000  # display prompt with SVG example grew the setup by about 0.8 KB (12.8 KB -> 13.6 KB)
 
 
 def _setup(monkeypatch, guest=False):

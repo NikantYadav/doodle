@@ -24,9 +24,14 @@ class Plugin(BasePlugin):
     ]
 
     async def system_prompt_snippet(self, ctx):
-        return ("Screen: call display freely whenever something visual helps or the user wants to see it (diagram, picture, layout, big "
-                "number, comparison, sketch, animation); speak briefly alongside; call again to change it. Body fragment only; plain semantic "
-                "HTML already looks good; no scripts, links or remote images; draw with inline SVG. Classes: " + style.HELPERS +
+        return ("Screen: call display whenever something visual helps or the user wants to see it; say one short sentence, then stop; call again "
+                "to change it (redraw the whole thing). DRAW: anything with a shape, place, process, structure or comparison must be ONE real "
+                "inline <svg viewBox=\"0 0 800 500\"> with labelled parts (text at least 18 units) and correct relationships (orbits, flows, "
+                "arrows, proportions) placed by real geometry (orbits are concentric circles round the Sun, planets on them at different angles; everything, also the far right and bottom, inside the viewBox: split 800 units into columns first; text on a fixed-colour shape needs an explicit fill; arrows point the way things really move); never emoji or a list of words. It fills the screen, so no card or heading around it; "
+                "a lone number: <div class=center><div class=big>23<small>days</small></div><p class=label>caption</p></div>. Fragment only; no "
+                "scripts, links or remote images. Example: <svg viewBox=\"0 0 400 200\"><circle cx=\"100\" cy=\"100\" r=\"40\" class=\"f2\"/>"
+                "<circle cx=\"100\" cy=\"100\" r=\"90\" class=\"fill-none stroke-line\"/><circle cx=\"190\" cy=\"100\" r=\"9\" class=\"f1\"/>"
+                "<text x=\"190\" y=\"80\" class=\"t-mid\">Earth</text></svg>. Classes: " + style.HELPERS +
                 ". show_panel is for checklists and info to keep.")
 
     async def call(self, name, args, ctx):

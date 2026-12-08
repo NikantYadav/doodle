@@ -82,7 +82,7 @@ _BAD_VALUE = re.compile(r"expression|javascript|vbscript|livescript|behaviou?r|b
                         r"cross-fade|paint\(|-moz-document|data:|!important\s*\w", re.I)
 _BAD_ATTR = re.compile(r"javascript|vbscript|livescript|data:|expression", re.I)
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_DENY_PROPS = {"behavior", "-moz-binding", "binding", "-ms-behavior"}
+_DENY_PROPS = {"behavior", "-moz-binding", "binding", "-ms-behavior", "filter", "backdrop-filter", "box-shadow", "text-shadow"}  # last four: house style, no glow/blur
 _OK_AT = {"media", "keyframes", "-webkit-keyframes", "supports"}
 _GOOD_MEDIA = re.compile(r"[A-Za-z0-9_\-:.,()\s%/>=]*\Z")
 

@@ -218,3 +218,8 @@ def test_guest_may_use_display(client):
 def test_cols_n_classes_work_without_cols():
     """Real Live run: the model wrote class="cols-4" alone and got a single column."""
     assert re.search(r"\.cols,\.cols-2,\.cols-3,\.cols-4\{display:grid", style.CSS)
+
+
+def test_glow_and_blur_properties_are_dropped():
+    out = clean('<div style="color:red;filter:drop-shadow(0 0 9px #f80);box-shadow:0 0 9px red">x</div><style>p{text-shadow:0 0 5px red;color:blue}</style>')
+    assert "shadow" not in out and "filter" not in out and "color:red" in out and "color:blue" in out

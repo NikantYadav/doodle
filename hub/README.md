@@ -75,9 +75,15 @@ Needs PortAudio for `sounddevice` (`sudo pacman -S portaudio` / `apt install lib
 4. Open the Spotify app on the tablet once so it appears as a Connect device.
 
 Spotify notes (as of the Feb 2026 API changes): development-mode apps need the **app owner to have Premium** and allow at most
-5 allow-listed users; `/recommendations` is unavailable so `recommend` builds a taste profile (top artists/tracks, liked
-songs, recent plays, optional playlist), asks the Gemini text model for songs, resolves them with `/search` (max 10 results),
-and then queues / plays / saves a playlist. Library calls use `/me/library`, playlist calls use `/playlists/{id}/items`.
+5 allow-listed users; `/recommendations` is unavailable so `recommend` runs one web search
+(Tavily, if `TAVILY_API_KEY` is set; costs 1 credit), asks the Gemini text model for songs, resolves them with `/search` (max 10
+results), and then queues / plays / saves a playlist. It ignores listening history (a playlist you name is the only seed) and
+remembers the last 150 suggestions (30 days) so they come back only rarely (about 1 pick in 10 at most, never one of the
+latest 30 unless there are too few new songs). Library calls use `/me/library`, playlist calls use `/playlists/{id}/items`.
+
+Playing a single song: a bare track stops when it ends, so the hub plays it from one of two private playlists named `Frizz`
+(created on first use, hidden from the playlist tools, taking turns because Spotify keeps the Autoplay list it made for a
+playlist). Spotify's Autoplay setting must be on and repeat off. Recommended and queued sets do not do this yet.
 
 ## Gemini notes
 

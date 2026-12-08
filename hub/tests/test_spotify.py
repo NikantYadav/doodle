@@ -96,6 +96,7 @@ def test_play_search_and_device_targeting(client, sp_env, mock, monkeypatch):
     mock.add("GET", "/v1/search", {"tracks": {"items": [{
         "type": "track", "name": "Bohemian Rhapsody", "uri": "spotify:track:t1",
         "artists": [{"name": "Queen"}], "album": {"images": [{"url": "http://img"}]}}]}})
+    mock_play_lists(mock)
     mock.add("PUT", "/v1/me/player/play", None)
     mock.add("PUT", "/v1/me/player", None)
     j = call(client, "play", query="bohemian rhapsody")
@@ -105,8 +106,80 @@ def test_play_search_and_device_targeting(client, sp_env, mock, monkeypatch):
     transfer = [c for c in mock.calls if c[0] == "PUT" and c[1].endswith("/v1/me/player")]
     assert json.loads(transfer[0][2]) == {"device_ids": ["tab"], "play": False}
     play = mock.hits("PUT", "/me/player/play")[0]
-    assert "device_id=tab" in play[1] and json.loads(play[2]) == {"uris": ["spotify:track:t1"]}
+    assert "device_id=tab" in play[1]
+    assert json.loads(play[2]) == {"context_uri": "spotify:playlist:new1", "offset": {"uri": "spotify:track:t1"}}
     assert "limit=5" in mock.hits("GET", "/v1/search")[0][1]
+
+
+def mock_play_lists(mock, existing=()):
+    made = []
+
+    def create(req):
+        made.append(json.loads(req.content))
+        return {"id": f"new{len(made)}"}
+
+    mock.add("GET", "/v1/me/playlists", {"items": list(existing), "next": None})
+    mock.add("POST", "/v1/me/playlists", create)
+    mock.add("PUT", "/items", {"snapshot_id": "s"})
+    mock.add("GET", "/v1/me/player", {"context": None})  # add device routes first: this also matches them
+    return made
+
+
+def _mine(pid):
+    return {"id": pid, "name": "Frizz", "uri": f"spotify:playlist:{pid}", "description": sp_mod.PLAY_DESC}
+
+
+def _played(mock):
+    return [json.loads(c[2]).get("context_uri") for c in mock.hits("PUT", "/me/player/play")]
+
+
+def test_single_songs_take_turns_on_two_playlists(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())
+    mock.add("GET", "/v1/me/player/devices", {"devices": [DEVICES["devices"][0]]})
+    made = mock_play_lists(mock)
+    mock.add("PUT", "/v1/me/player/play", None)
+    for i in range(3):
+        call(client, "play", uri=f"spotify:track:t{i}")
+    assert [m["public"] for m in made] == [False, False]  # created once
+    assert _played(mock) == ["spotify:playlist:new1", "spotify:playlist:new2", "spotify:playlist:new1"]
+    assert json.loads(mock.hits("PUT", "/playlists/new2/items")[0][2]) == {"uris": ["spotify:track:t1"]}
+
+
+def test_own_playlists_are_reused_and_hidden(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())
+    mock.add("GET", "/v1/me/player/devices", {"devices": [DEVICES["devices"][0]]})
+    users = {"id": "u1", "name": "Frizz", "uri": "spotify:playlist:u1", "description": "my own"}
+    made = mock_play_lists(mock, [_mine("a"), users, _mine("b")])
+    mock.add("PUT", "/v1/me/player/play", None)
+    call(client, "play", uri="spotify:track:t1")
+    assert not made and _played(mock) == ["spotify:playlist:a"]
+    assert call(client, "list_my_playlists")["result"]["playlists"] == ["Frizz"]  # only the user's one
+
+
+def test_playlist_on_the_player_is_not_reused(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())
+    mock.add("GET", "/v1/me/player/devices", {"devices": [DEVICES["devices"][0]]})
+    mock.add("GET", "additional_types", {"context": {"uri": "spotify:playlist:a"}})
+    mock_play_lists(mock, [_mine("a"), _mine("b")])
+    mock.add("PUT", "/v1/me/player/play", None)
+    call(client, "play", uri="spotify:track:t1")  # nothing remembered, "a" would be next
+    assert _played(mock) == ["spotify:playlist:b"]
+
+
+def test_song_falls_back_to_its_album(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())
+    mock.add("GET", "/v1/me/player/devices", {"devices": [DEVICES["devices"][0]]})
+    mock.add("GET", "/v1/search", {"tracks": {"items": [{
+        "type": "track", "name": "Song", "uri": "spotify:track:t1", "artists": [{"name": "A"}],
+        "album": {"uri": "spotify:album:al", "images": []}}]}})
+    mock.add("GET", "/v1/me/playlists", {"error": {"message": "nope"}}, 403)
+    mock.add("PUT", "/v1/me/player/play", None)
+    assert call(client, "play", query="song")["result"]["playing"] == "Song"
+    assert _played(mock) == ["spotify:album:al"]
 
 
 def test_no_device_clear_error(client, sp_env, mock):
@@ -193,16 +266,12 @@ def _tr(i, name, artist):
 
 
 def setup_reco(mock, monkeypatch):
-    mock.add("GET", "/v1/me/top/artists", {"items": [{"name": "Arijit Singh", "genres": ["bollywood"]}]})
-    mock.add("GET", "/v1/me/top/tracks", {"items": [_tr("k1", "Known Song", "Arijit Singh")]})
-    mock.add("GET", "/v1/me/player/recently-played", {"items": [{"track": _tr("k2", "Recent Song", "Pritam")}]})
-    mock.add("GET", "/v1/me/tracks", {"items": [{"track": _tr("k3", "Liked Song", "KK")}]})
     prompts = []
 
     async def fake_json(prompt, system=None):
         prompts.append(prompt)
         return {"suggestions": [
-            {"title": "Known Song", "artist": "Arijit Singh"},   # already known -> excluded
+            {"title": "Fresh One", "artist": "Somebody Else"},  # same title, other artist -> rejected
             {"title": "Fresh One", "artist": "Atif Aslam"},
             {"title": "Fresh Two", "artist": "Neha Kakkar"},
             {"title": "Ghost Track", "artist": "Nobody"}]}      # not found on Spotify
@@ -211,7 +280,7 @@ def setup_reco(mock, monkeypatch):
 
     def search(req):
         q = parse_qs(urlparse(str(req.url)).query)["q"][0]
-        table = {"Known Song": _tr("k1", "Known Song", "Arijit Singh"), "Fresh One": _tr("n1", "Fresh One", "Atif Aslam"),
+        table = {"Fresh One": _tr("n1", "Fresh One", "Atif Aslam"),
                  "Fresh Two": _tr("n2", "Fresh Two", "Neha Kakkar")}
         for k, v in table.items():
             if k in q:
@@ -222,16 +291,65 @@ def setup_reco(mock, monkeypatch):
     return prompts
 
 
-def test_recommend_just_tell_and_cache(client, sp_env, mock, monkeypatch):
+def test_recommend_ignores_listening_history(client, sp_env, mock, monkeypatch):
     import asyncio
     asyncio.run(put_tokens())
     prompts = setup_reco(mock, monkeypatch)
     j = call(client, "recommend", request="upbeat songs", count=5)
     assert j["result"]["suggestions"] == ["Fresh One by Atif Aslam", "Fresh Two by Neha Kakkar"]
-    assert "Arijit Singh" in prompts[0] and "Known Song" in prompts[0] and "upbeat songs" in prompts[0]
-    n_top = len(mock.hits("GET", "/me/top/artists"))
-    call(client, "recommend", request="again")
-    assert len(mock.hits("GET", "/me/top/artists")) == n_top  # taste profile served from cache
+    assert j["result"]["web_search"] is False and "queue_songs" in j["result"]["note"]
+    assert "upbeat songs" in prompts[0] and "<web>" not in prompts[0]
+    for path in ("/me/top/", "/me/player/recently-played", "/me/tracks"):
+        assert not mock.hits("GET", path)
+
+
+def test_recommend_does_not_repeat_itself(client, sp_env, mock, monkeypatch):
+    import asyncio
+    asyncio.run(put_tokens())
+    prompts = setup_reco(mock, monkeypatch)
+    first = call(client, "recommend", request="upbeat", count=1)["result"]["suggestions"]
+    second = call(client, "recommend", request="upbeat", count=1)["result"]["suggestions"]
+    assert first != second
+    assert "Suggested recently" not in prompts[0] and first[0].split(" by ")[0] in prompts[1]
+    # everything has been suggested now: repeat rather than fail
+    assert len(call(client, "recommend", request="upbeat", count=5)["result"]["suggestions"]) == 2
+
+
+def test_old_suggestions_come_back_rarely(monkeypatch):
+    import random
+    random.seed(1)
+    found = [_tr(i, f"S{i}", "A") for i in range(30)]
+    old = [t["uri"] for t in found[:10]]  # suggested long ago
+    newer = [f"spotify:track:x{i}" for i in range(sp_mod.REPEAT_GAP)]
+    runs = [sp_mod.choose(found, old + newer, 5) for _ in range(500)]
+    share = sum(t["uri"] in old for r in runs for t in r) / (500 * 5)
+    assert 0.05 < share < 0.15 and all(len(r) == 5 for r in runs)
+    # suggested just now: not by chance, only when there is nothing else
+    assert all(t["uri"] not in old for _ in range(50) for t in sp_mod.choose(found, old, 5))
+    assert len(sp_mod.choose(found[:3], old, 5)) == 3
+
+
+def test_recommend_uses_web_search(client, sp_env, mock, monkeypatch):
+    import asyncio
+    asyncio.run(put_tokens())
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-t")
+    prompts = setup_reco(mock, monkeypatch)
+    mock.add("POST", "api.tavily.com/search", {"results": [
+        {"title": "Chart", "url": "https://x.example/a", "content": "Web Pick by Someone"}]})
+    assert call(client, "recommend", request="new punjabi")["result"]["web_search"] is True
+    assert "Web Pick by Someone" in prompts[0]
+    body = json.loads(mock.hits("POST", "tavily.com")[0][2])
+    assert body["query"].startswith("new punjabi songs 20") and body["time_range"] == "month"
+
+
+def test_recommend_survives_failed_web_search(client, sp_env, mock, monkeypatch):
+    import asyncio
+    asyncio.run(put_tokens())
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-t")
+    setup_reco(mock, monkeypatch)
+    mock.add("POST", "api.tavily.com/search", {}, 432)
+    j = call(client, "recommend", request="calm")["result"]
+    assert j["suggestions"] and j["web_search"] is False
 
 
 def test_recommend_queue_play_and_create_playlist(client, sp_env, mock, monkeypatch):

@@ -23,10 +23,14 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.frizz.tablet.data.SettingsStore
+import dev.frizz.tablet.net.Mood
+import dev.frizz.tablet.service.AnswerLogic
 import dev.frizz.tablet.service.AssistantService
 import dev.frizz.tablet.service.AssistantState
 import dev.frizz.tablet.service.UiBus
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import dev.frizz.tablet.service.Phase
 
 class MainActivity : ComponentActivity() {
@@ -48,7 +52,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by store.flow.collectAsStateWithLifecycle()
-            FrizzTheme(settings.theme, settings.home.accent) {
+            val mood by remember { AssistantState.state.map { AnswerLogic.effectiveMood(it.answer, it.phase) }.distinctUntilChanged() }
+                .collectAsStateWithLifecycle(Mood.NEUTRAL)
+            FrizzTheme(settings.theme, settings.home.accent, mood) {
                 val ui by AssistantState.state.collectAsStateWithLifecycle()
                 var showSettings by remember { mutableStateOf(!store.current.configured) }
                 // Always the normal screen at the SYSTEM brightness. Only an explicit set_brightness (voice) may change the window.

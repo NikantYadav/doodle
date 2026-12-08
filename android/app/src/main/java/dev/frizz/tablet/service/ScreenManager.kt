@@ -47,6 +47,10 @@ class ScreenManager(
     /** True once a video plays during this conversation: the mic must not reach Gemini and the conversation should end. */
     val videoHasTheRoom: Boolean get() = videoMic.latched
     private var conversing = false
+    /** Exchange counter and "is the old screen stale" rule; the controller feeds it the Live messages. */
+    val turns = TurnTracker()
+    /** The text/list card a tool put up and the exchange it came from (reminders, timers and songs are not tracked). */
+    private var toolCard: Pair<UiCard, Int>? = null
     private var pinnedJob: Job? = null
 
     private val screen get() = AssistantState.state.value.screen
@@ -67,8 +71,9 @@ class ScreenManager(
                 if (text.isBlank() && card.url != null) openUrl(card.url, card.title.orEmpty())
                 else setScreen(Screen.Article(card.title.orEmpty(), card.subtitle.orEmpty(), card.image, card.url, text))
             }
-            "panel" -> showAnswer(card.panel ?: return false)
+            "panel" -> { showAnswer(card.panel ?: return false); dropToolCard() }
             "mood" -> showMood(card.mood ?: Mood.NEUTRAL)
+            "keep" -> updateAnswer { AnswerLogic.keep(it, card.mood, turns.turn) }
             else -> return false
         }
         return true
@@ -112,12 +117,28 @@ class ScreenManager(
     /** show_panel: native elements on the normal screen (a panel with the same id updates in place). */
     fun showAnswer(panel: Panel) {
         val t = now
-        AssistantState.update { it.copy(answer = AnswerLogic.show(it.answer, panel, t, conversing, screenOpen = it.screen != null)) }
+        if (screen is Screen.PanelView) setScreen(null)          // a new answer never sits as a sheet over an older panel
+        AssistantState.update { it.copy(answer = AnswerLogic.show(it.answer, panel, t, conversing, screenOpen = it.screen != null, turn = turns.turn)) }
         startExpiry()
     }
 
     /** `mood` card: only tint the screen. */
-    fun showMood(mood: Mood) { updateAnswer { AnswerLogic.mood(it, mood, now, conversing) }; startExpiry() }
+    fun showMood(mood: Mood) { updateAnswer { AnswerLogic.mood(it, mood, now, conversing, turns.turn) }; startExpiry() }
+
+    /** A tool's own preview card (weather, search...), remembered so it leaves with its exchange. */
+    fun noteToolCard(card: UiCard) { toolCard = card to turns.turn }
+
+    private fun dropToolCard() {
+        val c = toolCard?.first ?: return
+        AssistantState.update { if (it.card === c) it.copy(card = null) else it }
+        toolCard = null
+    }
+
+    /** The current request has been answered: elements and preview cards of earlier ones go. */
+    fun settle() {
+        updateAnswer { AnswerLogic.settle(it, turns.turn) }
+        if ((toolCard?.second ?: turns.turn) < turns.turn) dropToolCard()
+    }
 
     /** The elements were touched (scroll, tap): restarts their idle timeout. */
     override fun touchAnswer() {

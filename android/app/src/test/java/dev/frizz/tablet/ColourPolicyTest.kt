@@ -10,6 +10,7 @@ import dev.frizz.tablet.ui.FrizzPalette
 import dev.frizz.tablet.ui.LightPalette
 import dev.frizz.tablet.ui.MoodColors
 import dev.frizz.tablet.ui.withHomeAccent
+import dev.frizz.tablet.ui.forScreen
 import dev.frizz.tablet.ui.screens.accentColor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -134,6 +135,27 @@ class ColourPolicyTest {
             assertTrue(contrast(p.text, p.bg) >= 12); assertTrue(contrast(p.text, p.glass) >= 12)
             assertTrue(contrast(p.textDim, p.bg) >= 5.0); assertTrue(contrast(p.textDim, p.glass) >= 5.0)
             assertTrue(contrast(p.textDim, p.control) >= 4.5)       // compare options and table rows
+        }
+    }
+
+    @Test fun everyThemeColourAndMoodTintsTheWholeAppAndStaysReadable() {
+        for (base in listOf(DarkPalette, LightPalette)) for (a in dev.frizz.tablet.data.HomeAccent.values()) for (m in moods) {
+            val p = base.forScreen(a, m)
+            val what = "${a.key} $m light=${base.isLight}"
+            val plain = a == dev.frizz.tablet.data.HomeAccent.DEFAULT && m == dev.frizz.tablet.net.Mood.NEUTRAL
+            assertEquals(what, plain, p.bg == base.bg)
+            assertEquals(what, base.text, p.text); assertEquals(what, base.danger, p.danger)
+            all(p).forEach { assertFalse("$what $it", badHue(it)) }
+            for (surface in listOf(p.bg, p.glass, p.control)) {
+                assertTrue("$what text", contrast(p.text, surface) >= 7.0)
+                assertTrue("$what dim ${contrast(p.textDim, surface)}", contrast(p.textDim, surface) >= 4.5)
+            }
+            if (!plain) for (surface in listOf(p.bg, p.glass))
+                assertTrue("$what accent ${contrast(p.accent, surface)}", contrast(p.accent, surface) >= 4.5)
+            MoodColors.tint(m, base.isLight)?.let { tint ->
+                val bg = MoodColors.worstBackground(p.bg, tint, base.isLight, base.auroraAlpha)
+                assertTrue("$what dim on aurora ${contrast(p.textDim, bg)}", contrast(p.textDim, bg) >= 4.5)
+            }
         }
     }
 }

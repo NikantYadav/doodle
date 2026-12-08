@@ -491,7 +491,7 @@ private fun AlertOverlay(title: String, text: String, onDismiss: () -> Unit) {
     val pal = LocalPalette.current
     val inf = rememberInfiniteTransition(label = "alert")
     val pulse by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(2200), RepeatMode.Restart), label = "pulse")
-    val scrim = if (pal.isLight) Color(0xFAF1F3F2) else Color(0xFA0D0F10)
+    val scrim = pal.bg.copy(alpha = 0.98f)
     Box(
         Modifier.fillMaxSize().background(scrim).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
         contentAlignment = Alignment.Center,

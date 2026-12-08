@@ -1,5 +1,7 @@
 package dev.frizz.tablet.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -7,6 +9,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -19,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import dev.frizz.tablet.R
 import dev.frizz.tablet.data.HomeAccent
 import dev.frizz.tablet.data.Settings
+import dev.frizz.tablet.net.Mood
 import dev.frizz.tablet.service.Phase
 
 /** Spacing scale (dp) used everywhere. */
@@ -157,22 +161,50 @@ private fun typography(): Typography {
     )
 }
 
-/** The palette with the user's home accent (set_home) applied: accent, the listening orb and its aurora follow it. */
-fun FrizzPalette.withHomeAccent(a: HomeAccent): FrizzPalette {
-    if (a == HomeAccent.DEFAULT) return this
-    val c = Color(if (isLight) a.light else a.dark)
+/**
+ * The whole palette in one colour: background, cards, controls, lines, the aurora and the orb lean toward [seed], marks and
+ * buttons use [mark]. Main text, error, warning and ok colours never change, dim text gets stronger, and the tint is weak enough to keep text readable
+ * (see ColourPolicyTest).
+ */
+fun FrizzPalette.themed(seed: Color, mark: Color): FrizzPalette {
+    fun mix(c: Color, dark: Float, light: Float) = lerpColor(c, seed, if (isLight) light else dark)
+    val soft = lerpColor(seed, if (isLight) Color.White else bg, if (isLight) 0.55f else 0.35f)
     return copy(
-        accent = c,
-        orbCore = orbCore + (Phase.LISTENING to c),
-        orbGlow = orbGlow + (Phase.LISTENING to lerpColor(c, bg, 0.4f)),
-        aurora = aurora + (AuroraMood.LISTENING to listOf(c, lerpColor(c, bg, 0.3f), lerpColor(c, Color.White, 0.15f))),
+        bg = mix(bg, 0.09f, 0.08f),
+        glass = mix(glass, 0.10f, 0.05f),
+        control = mix(control, 0.12f, 0.07f),
+        line = mix(line, 0.24f, 0.20f),
+        accent = mark,
+        textDim = lerpColor(textDim, text, 0.35f),      // a tinted surface needs stronger dim text to read the same
+        aurora = aurora.mapValues { (m, c) -> if (m == AuroraMood.ERROR) c else listOf(soft, lerpColor(soft, bg, 0.3f), lerpColor(soft, Color.White, 0.15f)) },
+        orbCore = orbCore.mapValues { (ph, c) -> if (ph == Phase.ERROR) c else lerpColor(c, seed, 0.85f) },
+        orbGlow = orbGlow.mapValues { (ph, c) -> if (ph == Phase.ERROR) c else lerpColor(seed, bg, 0.4f) },
     )
 }
 
+/** The user's theme colour (set_home accent). */
+fun FrizzPalette.withHomeAccent(a: HomeAccent): FrizzPalette {
+    if (a == HomeAccent.DEFAULT) return this
+    val c = Color(if (isLight) a.light else a.dark)
+    // marks sit on tinted surfaces as small text: pulled toward the text colour so they stay readable there
+    return themed(c, lerpColor(c, text, 0.18f))
+}
+
+/** What the app looks like now: an answer's mood wins while it is on screen, else the user's theme colour. */
+fun FrizzPalette.forScreen(accent: HomeAccent, mood: Mood): FrizzPalette {
+    val tint = MoodColors.tint(mood, isLight) ?: return withHomeAccent(accent)
+    return themed(tint, MoodColors.accent(mood, isLight)!!)
+}
+
 @Composable
-fun FrizzTheme(theme: String = Settings.THEME_DARK, accent: HomeAccent = HomeAccent.DEFAULT, content: @Composable () -> Unit) {
+private fun eased(c: Color): Color = animateColorAsState(c, tween(900), label = "theme").value
+
+@Composable
+fun FrizzTheme(theme: String = Settings.THEME_DARK, accent: HomeAccent = HomeAccent.DEFAULT, mood: Mood = Mood.NEUTRAL, content: @Composable () -> Unit) {
     val light = resolveLight(theme)
-    val p = (if (light) LightPalette else DarkPalette).withHomeAccent(accent)
+    val target = (if (light) LightPalette else DarkPalette).forScreen(accent, mood)
+    // Only the surfaces are eased here; the aurora and the orb ease their own colours.
+    val p = target.copy(bg = eased(target.bg), glass = eased(target.glass), control = eased(target.control), line = eased(target.line), accent = eased(target.accent))
     val scheme = materialScheme(p)
     CompositionLocalProvider(LocalPalette provides p) {
         MaterialTheme(colorScheme = scheme, typography = typography()) {
@@ -188,7 +220,8 @@ fun materialScheme(p: FrizzPalette): androidx.compose.material3.ColorScheme {
     val light = p.isLight
     val on = if (light) Color.White else Color(0xFF0B1513)
     val second = if (light) Color(0xFF557089) else Color(0xFF8197AD)
-    val soft = if (light) Color(0xFFDCE3E1) else Color(0xFF2A3331)
+    // follows the theme colour: chips, containers and switches are tinted with the accent
+    val soft = lerpColor(p.control, p.accent, if (light) 0.08f else 0.06f)
     val base = if (light) lightColorScheme() else darkColorScheme()
     return base.copy(
         primary = p.accent, onPrimary = on, primaryContainer = soft, onPrimaryContainer = p.text, inversePrimary = p.accent,

@@ -43,6 +43,9 @@ import dev.frizz.tablet.ui.LocalPalette
 import dev.frizz.tablet.ui.tailText
 
 /** Accent colours of panels (names are the contract's; VIOLET maps to a neutral grey, never purple), tuned separately for the dark and the light theme. */
+/** Blue is what a panel gets when nobody chose a colour, so there the app's theme colour is used. */
+fun panelAccent(a: Accent, pal: dev.frizz.tablet.ui.FrizzPalette): Color = if (a == Accent.BLUE) pal.accent else accentColor(a, pal.isLight)
+
 fun accentColor(a: Accent, light: Boolean): Color = if (light) when (a) {
     Accent.BLUE -> Color(0xFF456580); Accent.TEAL -> Color(0xFF0C7A6C); Accent.VIOLET -> Color(0xFF55605F)
     Accent.AMBER -> Color(0xFF9A6200); Accent.ROSE -> Color(0xFFB3423A); Accent.GREEN -> Color(0xFF167A50)

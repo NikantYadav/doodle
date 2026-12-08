@@ -60,6 +60,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         private const val TAG = "AssistantController"
         private const val MAX_RECONNECTS = 2
         private const val WEATHER_REFRESH_MS = 30 * 60_000L
+        private val STALE_WHEN_LATE = setOf("panel", "mood", "keep", "text", "list")
     }
 
     private val settings = SettingsStore.get(ctx)
@@ -256,7 +257,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         val t = text.trim().take(500)
         if (t.isEmpty()) return
         val live = liveNow
-        if (sessionActive && live != null && live.isOpen) { live.sendText(t); touchActivity(); return }
+        if (sessionActive && live != null && live.isOpen) { live.sendText(t); screens.turns.input(); touchActivity(); return }
         synchronized(pendingText) { pendingText.addLast(t) }
         if (!sessionActive) beginSession()
     }
@@ -322,7 +323,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     private sealed interface Ev {
         data class Msg(val m: ServerMessage) : Ev
         data class Closed(val code: Int, val reason: String, val err: Throwable?) : Ev
-        data class ToolDone(val outcomes: List<ToolOutcome>) : Ev
+        data class ToolDone(val outcomes: List<ToolOutcome>, val turn: Int) : Ev
         data object Tick : Ev
     }
 
@@ -455,7 +456,8 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         // 3) flush: tapped text first, then the buffered speech in order, then live audio
         player.onLevel = { lvl -> AssistantState.outLevel.value = lvl }
         player.start()
-        synchronized(pendingText) { while (pendingText.isNotEmpty()) live.sendText(pendingText.removeFirst()) }
+        screens.turns.reset()
+        synchronized(pendingText) { while (pendingText.isNotEmpty()) { live.sendText(pendingText.removeFirst()); screens.turns.input() } }
         val sock = live
         gate.attach { b, l -> sock.sendAudio(b, l) }
 
@@ -495,15 +497,18 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                                 if (KeyErrors.isReportable(0, err)) return@coroutineScope End.SWITCH_KEY(info.keyId, err, 0, info.model)
                             }
                             if (m.interrupted) {
+                                screens.turns.interrupted()
                                 player.flush()
                                 lastActivity = now
                                 AssistantState.update { it.copy(phase = Phase.LISTENING) }
                             }
                             m.inputTranscription?.let { t ->
+                                screens.turns.input()
                                 beginTurnIfNeeded()
                                 lastInputAt = now; lastActivity = now; turnComplete = false
                                 AssistantState.update { it.copy(inputText = (it.inputText + t), phase = Phase.LISTENING) }
                             }
+                            if (m.audio.isNotEmpty() || m.outputTranscription != null) screens.turns.output()
                             if (m.audio.isNotEmpty()) {
                                 beginTurnIfNeeded()
                                 outputStarted = true; lastActivity = now; turnComplete = false
@@ -520,10 +525,15 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                                 outputStarted = true; lastActivity = now
                                 AssistantState.update { it.copy(outputText = it.outputText + t) }
                             }
-                            if (m.turnComplete) { turnComplete = true; newTurn = true; lastActivity = now }
+                            if (m.turnComplete) {
+                                turnComplete = true; newTurn = true; lastActivity = now
+                                screens.turns.turnComplete(toolsInFlight + m.toolCalls.size)
+                            }
                             if (m.toolCalls.isNotEmpty()) {
                                 lastActivity = now
                                 toolsInFlight += m.toolCalls.size
+                                screens.turns.tool(m.toolCalls.map { it.name })
+                                val askedIn = screens.turns.turn
                                 media = MediaRule.onToolCalls(media, m.toolCalls.map { MediaRule.Call(it.name, actionOf(it.args)) })
                                 AssistantState.update { it.copy(phase = Phase.THINKING) }
                                 val calls = m.toolCalls
@@ -532,7 +542,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                                     live.sendToolResponse(calls.indices.map { i ->
                                         FunctionResponse(calls[i].id, calls[i].name, outcomes[i].response)
                                     })
-                                    ch.trySend(Ev.ToolDone(outcomes))
+                                    ch.trySend(Ev.ToolDone(outcomes, askedIn))
                                 }
                             }
                             if (m.goAway) { Log.i(TAG, "goAway"); return@coroutineScope End.DONE }
@@ -540,7 +550,13 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                         is Ev.ToolDone -> {
                             toolsInFlight = (toolsInFlight - ev.outcomes.size).coerceAtLeast(0)
                             lastActivity = now
-                            ev.outcomes.forEach { o -> o.ui?.let { c -> if (!screens.handleCard(c)) showCard(c) } }
+                            ev.outcomes.forEach { o ->
+                                val c = o.ui ?: return@forEach
+                                // A late result of a request the user has already talked over must not come back on screen.
+                                if (ev.turn != screens.turns.turn && c.type in STALE_WHEN_LATE) return@forEach
+                                if (!screens.handleCard(c)) { showCard(c); if (c.type != "now_playing") screens.noteToolCard(c) }
+                            }
+                            if (roomTaken) screens.turns.turnComplete(toolsInFlight)      // a song or video ends the exchange unspoken
                             if (ev.outcomes.any { it.endSession } && endRequestedAt == 0L) endRequestedAt = now
                             media = MediaRule.onToolsDone(media, roomTaken, toolsInFlight)
                             if (toolsInFlight == 0 && AssistantState.state.value.phase == Phase.THINKING)
@@ -581,6 +597,8 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                             }
                         }
                     }
+                    // After every event: once the new request is being answered, the previous one's screen goes.
+                    if (screens.turns.shouldSettle(toolsInFlight)) screens.settle()
                 }
                 End.DONE
             } finally {

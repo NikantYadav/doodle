@@ -117,7 +117,7 @@ private fun PanelItem.shownValue(): String = value.ifBlank { number?.let { n -> 
 fun PanelScreen(sc: Screen.PanelView, ui: UiState, handler: UiHandler?) {
     val pal = LocalPalette.current
     val p = sc.panel
-    val accent = accentColor(p.accent, pal.isLight)
+    val accent = panelAccent(p.accent, pal)
     ScreenChrome(title = p.title, ui = ui, onClose = { handler?.dismissScreen() }) {
         PanelContent(p, sc.updatedAt, handler, Modifier.fillMaxSize(), accent)
     }
@@ -125,7 +125,7 @@ fun PanelScreen(sc: Screen.PanelView, ui: UiState, handler: UiHandler?) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PanelContent(p: Panel, updatedAt: Long, handler: UiHandler?, modifier: Modifier = Modifier, accent: Color = accentColor(p.accent, LocalPalette.current.isLight)) {
+fun PanelContent(p: Panel, updatedAt: Long, handler: UiHandler?, modifier: Modifier = Modifier, accent: Color = panelAccent(p.accent, LocalPalette.current)) {
     val pal = LocalPalette.current
     val flash = remember(p.id) { Animatable(0f) }
     LaunchedEffect(updatedAt) { if (updatedAt > 0) { flash.snapTo(1f); flash.animateTo(0f, tween(1500)) } }

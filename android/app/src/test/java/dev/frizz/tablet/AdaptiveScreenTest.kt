@@ -12,6 +12,7 @@ import dev.frizz.tablet.service.Answer
 import dev.frizz.tablet.service.AnswerLogic
 import dev.frizz.tablet.service.CloseStep
 import dev.frizz.tablet.service.Phase
+import dev.frizz.tablet.service.TurnTracker
 import dev.frizz.tablet.ui.screens.PanelLayout
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -160,5 +161,77 @@ class AdaptiveScreenTest {
         assertEquals(CloseStep.ANSWER, AnswerLogic.closeStep(a, false))
         assertEquals(CloseStep.NONE, AnswerLogic.closeStep(null, false))
         assertEquals(CloseStep.SCREEN, AnswerLogic.closeStep(null, true))
+    }
+
+    // ---- stale elements ----
+    private fun exchange(t: TurnTracker, vararg tools: String): Boolean {
+        t.input()
+        if (tools.isNotEmpty()) t.tool(tools.toList())
+        t.output()
+        t.turnComplete(0)
+        return t.shouldSettle(0)
+    }
+
+    /** The model says a few words first and only then calls the tool. */
+    private fun speaksFirst(t: TurnTracker, tool: String?): Boolean {
+        t.input(); t.output()
+        assertFalse(t.shouldSettle(0))
+        if (tool != null) { t.tool(listOf(tool)); assertFalse(t.shouldSettle(1)); t.output() }
+        t.turnComplete(0)
+        return t.shouldSettle(0)
+    }
+
+    @Test fun nothingIsDecidedUntilTheReplyHasFinished() {
+        val t = TurnTracker()
+        assertFalse(speaksFirst(t, "set_timer"))
+        assertTrue(speaksFirst(t, null))
+        assertTrue(speaksFirst(t, "show_panel"))           // keep: settles, but the kept answer now belongs to this exchange
+        val kept = AnswerLogic.keep(AnswerLogic.show(null, plain, 0, true, false, t.turn - 1), null, t.turn)
+        assertEquals(kept, AnswerLogic.settle(kept, t.turn))
+    }
+
+    @Test fun anAnswerThatDoesNotRefreshTheScreenClearsIt() {
+        val t = TurnTracker()
+        exchange(t, "show_panel")
+        val shown = AnswerLogic.show(null, sticky, 0, true, false, t.turn)
+        assertEquals(shown, AnswerLogic.settle(shown, t.turn))                 // its own exchange never clears it
+        assertTrue(exchange(t))
+        assertNull(AnswerLogic.settle(shown, t.turn))
+    }
+
+    @Test fun replacedKeptAndMoodOnly() {
+        val old = AnswerLogic.show(null, plain, 0, true, false, 1)
+        assertNotNull(AnswerLogic.settle(AnswerLogic.show(old, plain, 1, true, false, 2), 2))
+        assertNotNull(AnswerLogic.settle(AnswerLogic.keep(old, null, 2), 2)!!.panel)
+        val m = AnswerLogic.settle(AnswerLogic.mood(old, Mood.WARM, 1, true, 2), 2)!!
+        assertNull(m.panel); assertEquals(Mood.WARM, m.mood)
+        assertNull(AnswerLogic.settle(m, 3))
+        assertNull(AnswerLogic.keep(null, Mood.WARM, 2))
+    }
+
+    @Test fun deviceAdjustmentsKeepTheScreen() {
+        val t = TurnTracker()
+        assertFalse(exchange(t, "set_timer"))
+        assertFalse(exchange(t, "stop_listening"))
+        assertTrue(exchange(t, "set_timer", "get_weather"))
+    }
+
+    @Test fun waitsForToolsAndIgnoresContinuationsAndLateTranscription() {
+        val t = TurnTracker()
+        t.input(); t.tool(listOf("show_panel")); t.output()
+        t.turnComplete(1); val asked = t.turn
+        assertFalse(t.shouldSettle(1))
+        t.output(); assertEquals(asked, t.turn)                                 // a turnComplete mid-tool did not split it
+        t.input(); assertEquals(asked, t.turn)                                  // late transcription: same exchange
+        t.turnComplete(0); assertTrue(t.shouldSettle(0)); assertFalse(t.shouldSettle(0))
+        t.reset(); t.output(); t.turnComplete(0); assertFalse(t.shouldSettle(0))        // nothing was asked: nothing is cleared
+    }
+
+    @Test fun aTalkedOverQuestionIsSettledByTheReplyThatFinishes() {
+        val t = TurnTracker()
+        t.input(); assertFalse(t.shouldSettle(0))
+        t.output(); t.input(); t.interrupted(); assertFalse(t.shouldSettle(0))
+        t.turnComplete(0); assertFalse(t.shouldSettle(0))
+        t.output(); t.turnComplete(0); assertTrue(t.shouldSettle(0))
     }
 }

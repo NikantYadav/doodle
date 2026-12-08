@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.sp
 import dev.frizz.tablet.net.Panel
 import dev.frizz.tablet.service.UiBus
 import dev.frizz.tablet.service.UiState
-import dev.frizz.tablet.ui.screens.accentColor
+import dev.frizz.tablet.ui.screens.panelAccent
 import dev.frizz.tablet.ui.screens.panelFraction
 import dev.frizz.tablet.ui.screens.panelSummary
 
@@ -46,7 +46,7 @@ fun PinnedRow(state: UiState, modifier: Modifier = Modifier, cardWidth: Dp = 280
 @Composable
 fun PinnedPanelCard(p: Panel, width: Dp) {
     val pal = LocalPalette.current
-    val accent = accentColor(p.accent, pal.isLight)
+    val accent = panelAccent(p.accent, pal)
     val frac = panelFraction(p)
     Glass(Modifier.width(width).height(124.dp), corner = 24.dp) {
         Row(Modifier.fillMaxWidth().clickable { UiBus.handler?.openPanel(p) }) {

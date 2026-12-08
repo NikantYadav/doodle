@@ -110,6 +110,7 @@ object HubParsing {
                 if (p != null) base.copy(panel = p, title = base.title ?: p.title) else base.copy(type = "text")
             }
             "mood" -> base.copy(mood = PanelParsing.moodOf(str(o, "mood")))
+            "keep" -> base.copy(mood = str(o, "mood")?.let { PanelParsing.moodOf(it) })     // null = leave the mood too
             "display" -> base.copy(type = "text")      // removed card type: shown as a plain text card with its title
             else -> base
         }

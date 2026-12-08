@@ -47,14 +47,14 @@ import dev.frizz.tablet.service.Answer
 import dev.frizz.tablet.service.UiHandler
 import dev.frizz.tablet.ui.screens.PanelLayout
 import dev.frizz.tablet.ui.screens.SectionCard
-import dev.frizz.tablet.ui.screens.accentColor
+import dev.frizz.tablet.ui.screens.panelAccent
 import kotlinx.coroutines.delay
 
 /** Colour of small marks and text of the elements: the mood's accent, else the panel's own. */
 @Composable
 fun answerAccent(a: Answer): Color {
     val pal = LocalPalette.current
-    return MoodColors.accent(a.mood, pal.isLight) ?: accentColor(a.panel!!.accent, pal.isLight)
+    return MoodColors.accent(a.mood, pal.isLight) ?: panelAccent(a.panel!!.accent, pal)
 }
 
 /**
@@ -98,9 +98,10 @@ fun AnswerPane(answer: Answer, handler: UiHandler?, modifier: Modifier = Modifie
             val canPair = maxWidth >= PanelLayout.PAIR_MIN_DP.dp
             val rows = remember(panel.sections, canPair) { PanelLayout.rows(panel.sections, canPair) }
             // No IntrinsicSize anywhere in here: stats and tiles contain BoxWithConstraints, which crashes on intrinsic measurement.
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            val scroll = key(panel.id) { rememberScrollState() }      // a new answer starts at the top
+            Column(Modifier.fillMaxSize().verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 rows.forEachIndexed { idx, row ->
-                    key(panel.id, row.first().srcIndex) {
+                    key(panel.id, row.first().srcIndex, row.first().kind) {
                         Entrance(idx, play = fresh) {
                             if (row.size == 2) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                 row.forEach { s -> Box(Modifier.weight(1f)) { SectionCard(panel.id, s, accent, flash.value, handler) } }

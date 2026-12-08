@@ -6,7 +6,7 @@ import registry
 import session
 from ctx import make_ctx
 
-BUDGET_BYTES = 13_100  # real size 13,017 B (was 13,706 with display)
+BUDGET_BYTES = 13_650  # real size 13,543 B (screen-by-default prompt, show_panel keep)
 
 
 def _setup(monkeypatch, guest=False):

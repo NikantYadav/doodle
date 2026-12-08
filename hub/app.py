@@ -188,6 +188,11 @@ async def list_keys():
     return await keypool.keys_report()
 
 
+# lookups whose answer belongs on screen: the nudge sits next to the data, where the model reads it
+SHOW_AFTER = {"get_weather", "web_search", "lifeos_read"}
+SHOW_HINT = "Now call show_panel with this before speaking."
+
+
 def _normalize(out) -> dict:
     """Plugin return value -> {"result": {...}, "ui"?: {...}} (result is always an object)."""
     if not isinstance(out, dict):
@@ -223,7 +228,10 @@ async def call_tool(name: str, request: Request, body: dict = Body(default={})):
         return {"error": str(e) or type(e).__name__}
     if isinstance(out, dict) and out.get("error") and "result" not in out:
         return {"error": str(out["error"])}
-    return _normalize(out)
+    resp = _normalize(out)
+    if name in SHOW_AFTER and reg.owner_of("show_panel") is not None:
+        resp["result"] = {**resp["result"], "screen": SHOW_HINT}
+    return resp
 
 
 @app.get("/api/events", dependencies=[Depends(require_key)])

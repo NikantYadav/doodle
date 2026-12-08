@@ -203,3 +203,11 @@ def test_prompt_snippet_has_no_drawing_language():
 def test_item_text_label_name_fall_back_to_title():
     p = sanitize_panel([{"kind": "checklist", "items": [{"text": "flour"}, {"label": "milk"}, {"name": "egg"}, {"title": "salt", "text": "x"}]}], "T")
     assert [i["title"] for i in p["sections"][0]["items"]] == ["flour", "milk", "egg", "salt"]
+
+
+def test_keep_leaves_the_screen_and_stores_nothing(client):
+    assert show(client, keep=True) == {"result": {"kept": True}, "ui": {"type": "keep"}}
+    assert show(client, keep=True, mood="warm")["ui"] == {"type": "keep", "mood": "warm"}
+    assert manage(client, "list")["result"]["recent"] == []
+    j = show(client, keep=True, title="New", sections=[{"kind": "text", "text": "x"}])   # content wins over keep
+    assert j["ui"]["type"] == "panel"

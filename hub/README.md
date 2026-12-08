@@ -195,7 +195,7 @@ Device tools (executed on the tablet) are declared in `device_tools.py`.
 | info | get_time |
 | youtube | youtube_play (YouTube Data API v3, needs `YOUTUBE_API_KEY`; embeddable videos only) |
 | articles | find_articles, open_article (needs `SUBSTACK_FEEDS` and/or `TAVILY_API_KEY`) |
-| panels | show_panel (native answer elements, mood-only tint), manage_panels; `GET /api/panels`, `POST /api/panels/{id}/check` |
+| panels | show_panel (native answer elements, mood recolours the app, keep), manage_panels; `GET /api/panels`, `POST /api/panels/{id}/check` |
 | lifeos | lifeos_read (READ ONLY; needs `LIFEOS_URL`, `LIFEOS_EMAIL`, `LIFEOS_PASSWORD`) |
 | device (tablet) | set_timer, cancel_timer, set_volume, set_brightness, open_app, stop_listening, get_device_status, open_url, media_control, close_screen, set_guest_mode, show_lyrics, set_home |
 
@@ -256,7 +256,7 @@ no failover, nothing written to the ledger), so a grounding 429 can no longer pu
 
 ### Panels (adaptive screen)
 
-`show_panel(title?, subtitle?, mood?, sections?)` sends native elements, never HTML or drawings (the old `display` tool is gone). Everything the
+`show_panel(title?, subtitle?, mood?, keep?, sections?)` sends native elements, never HTML or drawings (the old `display` tool is gone). Everything the
 model sends is clamped in `plugins/panels/model.py`: 8 sections, 20 items, 500 chars, https images only. Kinds: text list checklist stats table
 progress timeline steps image bars actions plus `hero` (one large value), `tiles` (a row, e.g. a forecast) and `compare` (2 to 4 options). Sections
 take `width` half|full, items an `icon` (sun cloud rain snow storm fog wind moon); unknown values are dropped. `mood` (neutral warm cool fresh
@@ -264,6 +264,9 @@ sunny calm alert) tints the screen and, unless an `accent` is stored, picks the 
 alert rose). Without a title the panel is named after its first section title (else the subtitle, else "Panel"). With only a mood and no
 sections the answer is `{"ui":{"type":"mood","mood":...}}` and nothing is stored. Panels stored before these fields still load unchanged.
 `set_home` (clock, position, weather, greeting, date, pinned, accent, theme, reset) is a device tool: the hub only declares it.
+`accent` is the theme colour of the whole app. `keep: true` without sections leaves the current elements up for a follow-up
+(the tablet otherwise clears them after the next reply). get_weather, web_search and lifeos_read results carry a `screen` note
+asking the model to call show_panel.
 
 ## Session latency and prefetch
 

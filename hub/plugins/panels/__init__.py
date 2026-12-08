@@ -1,7 +1,7 @@
 """panels: native answer elements (weather, comparisons, recipes, schedules, numbers...) shown on the tablet's normal screen.
 
 show_panel creates or replaces a panel (same title = same panel, so Frizz can UPDATE it as the talk evolves); with only a mood it just
-tints the screen. manage_panels lists/opens/pins/unpins/deletes. Recent and pinned panels persist in the store. Routes:
+recolours the app; keep=true leaves the current elements up for a follow-up. manage_panels lists/opens/pins/unpins/deletes. Recent and pinned panels persist in the store. Routes:
 GET /api/panels -> {"pinned":[Panel]} (home screen), POST /api/panels/{id}/check (checklist ticks).
 """
 from __future__ import annotations
@@ -96,9 +96,10 @@ class Plugin(BasePlugin):
     tools = [
         {
             "name": "show_panel",
-            "description": "Put the answer on screen as elements; same title replaces. Only mood: just tints the screen.",
+            "description": "Show the answer on screen; same title replaces. Only mood: recolours. keep: leave what is shown.",
             "parameters": {"type": "object", "properties": {
                 "title": {"type": "string"}, "subtitle": {"type": "string"}, "mood": {"type": "string", "enum": list(MOODS)},
+                "keep": {"type": "boolean"},
                 "sections": {"type": "array", "items": {"type": "object", "properties": {
                     "kind": {"type": "string", "enum": list(KINDS)}, "title": {"type": "string"}, "text": {"type": "string"},
                     "width": {"type": "string", "enum": list(WIDTHS)}, "image": {"type": "string"},
@@ -114,12 +115,16 @@ class Plugin(BasePlugin):
     ]
 
     async def system_prompt_snippet(self, ctx):
-        s = ("Screen: for answers with parts, numbers, steps, options or times also call show_panel (after any lookup tool, real data only, "
-             "never invented numbers); say a brief summary, never read the panel aloud. Items always use title/value/detail. "
-             "Weather: hero (value = temperature, title = caption, icon) + tiles (one per day, icon). Choosing between things: ONE compare "
-             "section, each item = an option (title, value = headline, cells = its points, in the order of columns = point names). Recipe: "
-             "checklist (ingredients) + steps. Schedule: timeline. Numbers: stats or bars. Pick a mood that fits the topic (sunny, cool, warm, "
-             "fresh, calm, alert). Not for one-line facts, small talk, timers, music, video. Same title updates it; only a mood just tints. To change how the screen looks (clock, weather, colours, theme) call set_home.")
+        s = ("Screen: show what you say. For nearly every answer with information (facts, definitions, weather, search or LifeOS results, "
+             "how-tos, lists, options, times, numbers) call show_panel BEFORE speaking (after any lookup tool, real data only, never invented "
+             "numbers); then say a brief summary, never read the panel aloud (no-lists applies to speech only). One fact: a hero. Items always "
+             "use title/value/detail. Weather: hero (value = temperature, title = caption, icon) + tiles (one per day, icon). Choosing between "
+             "things: ONE compare section, each item = an option (title, value = headline, cells = its points, in the order of columns = point "
+             "names). Recipe: checklist (ingredients) + steps. Schedule: timeline. Numbers: stats or bars. Explanations: text or list. Always "
+             "set a fitting mood (sunny, cool, warm, fresh, calm, alert): it recolours the whole app; for greetings, feelings and good or bad "
+             "news send only a mood. Not for timers, music, video, device controls or goodbyes. The screen is cleared when you answer without "
+             "show_panel: for a follow-up about what is shown, or while the user is still using it, call show_panel with keep=true; same title "
+             "with new content updates it. For a lasting theme colour of the whole app (accent), dark/light or the clock call set_home.")
         return s if ctx.guest else s + " manage_panels saves or removes panels."
 
     async def call(self, name, args, ctx):
@@ -127,7 +132,11 @@ class Plugin(BasePlugin):
         if name == "show_panel":
             mood = clean_mood(args.get("mood"))
             secs = args.get("sections")
-            if mood != "neutral" and (secs is None or secs == [] or secs == "" or secs == {}):
+            empty = secs is None or secs == [] or secs == "" or secs == {}
+            if empty and str(args.get("keep")).lower() == "true":  # follow-up: the tablet leaves its elements up
+                ui = {"type": "keep"} if mood == "neutral" else {"type": "keep", "mood": mood}
+                return {"result": {"kept": True}, "ui": ui}
+            if mood != "neutral" and empty:
                 return {"result": {"mood": mood}, "ui": {"type": "mood", "mood": mood}}
             try:
                 panel = sanitize_panel(secs, args.get("title", ""), args.get("subtitle", ""), args.get("accent", ""), mood)

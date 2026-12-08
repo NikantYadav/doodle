@@ -65,7 +65,7 @@ DEVICE_TOOLS: list[dict] = [
     },
     {
         "name": "set_home",
-        "description": "Change how the home screen looks; only named fields change. reset restores defaults.",
+        "description": "Change the look; only named fields change. accent = theme colour of the whole app. reset: defaults.",
         "parameters": {"type": "object", "properties": {
             "clock": {"type": "string", "enum": ["small", "normal", "large", "hidden", "smaller", "larger"]},
             "position": {"type": "string", "enum": ["left", "center", "right"]},

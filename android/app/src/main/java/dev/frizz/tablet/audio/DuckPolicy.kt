@@ -140,7 +140,8 @@ class DuckPolicy(
         fun repair(record: DuckRecord?, current: Int, tolerance: Int = 1): Int? {
             record ?: return null
             if (record.original == record.applied) return null
-            return if (abs(current - record.applied) <= tolerance && current != record.original) record.original else null
+            // `applied` is the lowest level we go to; anything between it and the original is our own ramp, cut short.
+            return if (current >= record.applied - tolerance && current < record.original) record.original else null
         }
     }
 }

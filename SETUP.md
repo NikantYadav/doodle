@@ -145,7 +145,7 @@ vercel
 
 - **Battery:** Settings → Battery → **Protect battery** (stops at 85%). Important for a tablet that's always plugged in.
 - **Battery:** Settings → Battery → Background usage limits → add Frizz to **Never sleeping apps**.
-- **Screen:** keep it plugged in. The Frizz screen stays on and dims at night.
+- **Screen:** keep it plugged in. The Frizz screen stays on at your normal brightness.
 - **After a restart:** open the Frizz app once if it says "Microphone blocked".
 - Connect a Bluetooth speaker for better sound (optional).
 

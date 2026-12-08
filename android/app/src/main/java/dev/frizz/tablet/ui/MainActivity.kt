@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
                     if (sc is dev.frizz.tablet.service.Screen.Video && sc.fullscreen) UiBus.handler?.toggleVideoFullscreen() else UiBus.handler?.closeScreen()
                 }
                 if (showSettings) {
+                    androidx.activity.compose.BackHandler(enabled = store.current.configured) { showSettings = false }
                     SettingsScreen(
                         store = store,
                         onRequestMic = { permLauncher.launch(requiredRuntimePerms()) },

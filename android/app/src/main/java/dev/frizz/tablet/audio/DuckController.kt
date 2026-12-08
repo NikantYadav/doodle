@@ -34,7 +34,7 @@ class DuckController(ctx: Context, private val focus: FocusHelper, private val s
     private var holdJob: Job? = null
     private var receiver: BroadcastReceiver? = null
 
-    init { DuckBus.onToolVolume = { v -> synchronized(lock) { policy?.toolSetsVolume(v) } } }
+    init { DuckBus.onToolVolume = { v -> synchronized(lock) { policy?.toolSetsVolume(v); clearRecord() } } }
 
     private val music = AudioManager.STREAM_MUSIC
 
@@ -58,7 +58,7 @@ class DuckController(ctx: Context, private val focus: FocusHelper, private val s
             focus.request(p.focusKind())
             val low = p.begin(cur, if (mode == DuckMode.LOWER) otherMediaPlaying() else false)
             if (low != null) {
-                saveRecord(cur, cur)
+                saveRecord(cur, low)                 // on disk BEFORE the volume moves, so a kill at any point can be repaired
                 registerReceiver()
                 rampJob = scope.launch { delay(LOWER_DELAY_MS); ramp(low, requireManaging = true) }
             }
@@ -133,7 +133,6 @@ class DuckController(ctx: Context, private val focus: FocusHelper, private val s
                 if (requireManaging && (p == null || !p.managing)) return
                 val got = setRaw(v)
                 p?.wrote(got, android.os.SystemClock.elapsedRealtime())
-                prefs.edit().putInt("applied", got).apply()
             }
             if (i < steps) delay(dt)
         }
@@ -145,7 +144,7 @@ class DuckController(ctx: Context, private val focus: FocusHelper, private val s
         return am.getStreamVolume(music)
     }
 
-    private fun saveRecord(original: Int, applied: Int) { prefs.edit().putInt("original", original).putInt("applied", applied).apply() }
+    private fun saveRecord(original: Int, applied: Int) { prefs.edit().putInt("original", original).putInt("applied", applied).commit() }
     private fun clearRecord() { prefs.edit().remove("original").remove("applied").apply() }
 
     /** Sampled before the chime: is something other than us really playing? */
@@ -166,7 +165,7 @@ class DuckController(ctx: Context, private val focus: FocusHelper, private val s
                 if (i.getIntExtra(EXTRA_STREAM_TYPE, -1) != music) return
                 val v = i.getIntExtra(EXTRA_STREAM_VALUE, -1)
                 if (v < 0) return
-                synchronized(lock) { if (policy?.observed(v, android.os.SystemClock.elapsedRealtime()) == true) Log.d(TAG, "music volume changed by someone else ($v): not touching it any more") }
+                synchronized(lock) { if (policy?.observed(v, android.os.SystemClock.elapsedRealtime()) == true) { clearRecord(); Log.d(TAG, "music volume changed by someone else ($v): not touching it any more") } }
             }
         }
         try { app.registerReceiver(r, IntentFilter(VOLUME_CHANGED)); receiver = r } catch (_: Exception) {}

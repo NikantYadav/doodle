@@ -114,7 +114,9 @@ class DuckPolicyTest {
 
     @Test fun repairAfterCrashWhileLowered() {
         assertEquals(12, DuckPolicy.repair(DuckRecord(12, 3), current = 3))
-        assertNull(DuckPolicy.repair(DuckRecord(12, 3), current = 9))      // user changed it meanwhile: leave it
+        assertEquals(12, DuckPolicy.repair(DuckRecord(12, 3), current = 11))   // killed in the middle of the ramp
+        assertNull(DuckPolicy.repair(DuckRecord(12, 3), current = 13))     // louder than before: the user changed it, leave it
+        assertNull(DuckPolicy.repair(DuckRecord(12, 3), current = 0))      // muted by the user: leave it
         assertNull(DuckPolicy.repair(DuckRecord(12, 12), current = 12))    // we were not lowered
         assertNull(DuckPolicy.repair(null, 5))
     }

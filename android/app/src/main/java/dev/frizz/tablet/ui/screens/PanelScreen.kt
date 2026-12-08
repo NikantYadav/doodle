@@ -136,7 +136,8 @@ fun PanelContent(p: Panel, updatedAt: Long, handler: UiHandler?, modifier: Modif
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp), modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+            // No IntrinsicSize here: sections may contain BoxWithConstraints (stats), which crashes on intrinsic measurement.
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp), modifier = Modifier.fillMaxWidth()) {
                 splitColumns(p.sections, cols).forEach { colSections ->
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(20.dp)) {
                         colSections.forEach { s ->

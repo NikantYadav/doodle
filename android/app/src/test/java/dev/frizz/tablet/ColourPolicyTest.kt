@@ -42,6 +42,19 @@ class ColourPolicyTest {
         assertEquals(Phase.values().size, LightPalette.orbCore.size)
     }
 
+    /** Walks every colour slot (packed ULong getters), so a slot added or forgotten later cannot bring Material's purple back. */
+    @Test fun everyMaterialSlotHasNoPurple() {
+        for (light in listOf(true, false)) {
+            val scheme = dev.frizz.tablet.ui.materialScheme(light)
+            val getters = scheme.javaClass.methods.filter { it.name.startsWith("get") && it.parameterCount == 0 && it.returnType == java.lang.Long.TYPE }
+            assertTrue("only ${getters.size} slots found", getters.size >= 30)
+            for (g in getters) {
+                val c = Color((g.invoke(scheme) as Long).toULong())
+                assertFalse("${g.name} light=$light $c", purple(c))
+            }
+        }
+    }
+
     @Test fun panelAccentsHaveNoPurple() {
         for (light in listOf(true, false)) for (a in Accent.values()) assertFalse("$a light=$light", purple(accentColor(a, light)))
     }

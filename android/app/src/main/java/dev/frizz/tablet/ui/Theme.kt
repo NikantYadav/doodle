@@ -160,18 +160,34 @@ private fun typography(): Typography {
 fun FrizzTheme(theme: String = Settings.THEME_DARK, content: @Composable () -> Unit) {
     val light = resolveLight(theme)
     val p = if (light) LightPalette else DarkPalette
-    val scheme = if (light) lightColorScheme(
-        primary = p.accent, secondary = Color(0xFF557089), background = p.bg, surface = p.glass,
-        onBackground = p.text, onSurface = p.text, surfaceVariant = p.control, onSurfaceVariant = p.textDim,
-        outline = p.line,
-    ) else darkColorScheme(
-        primary = p.accent, secondary = Color(0xFF8197AD), background = p.bg, surface = p.glass,
-        onBackground = p.text, onSurface = p.text, surfaceVariant = p.control, onSurfaceVariant = p.textDim,
-        outline = p.line,
-    )
+    val scheme = materialScheme(light)
     CompositionLocalProvider(LocalPalette provides p) {
         MaterialTheme(colorScheme = scheme, typography = typography()) {
             CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides p.text, content = content)
         }
     }
+}
+
+/** Every Material slot is set here: any slot left out falls back to Material's own purple baseline (buttons, switches, sliders). */
+fun materialScheme(light: Boolean): androidx.compose.material3.ColorScheme {
+    val p = if (light) LightPalette else DarkPalette
+    val on = if (light) Color.White else Color(0xFF0B1513)
+    val second = if (light) Color(0xFF557089) else Color(0xFF8197AD)
+    val soft = if (light) Color(0xFFDCE3E1) else Color(0xFF2A3331)
+    val base = if (light) lightColorScheme() else darkColorScheme()
+    return base.copy(
+        primary = p.accent, onPrimary = on, primaryContainer = soft, onPrimaryContainer = p.text, inversePrimary = p.accent,
+        secondary = second, onSecondary = on, secondaryContainer = soft, onSecondaryContainer = p.text,
+        tertiary = second, onTertiary = on, tertiaryContainer = soft, onTertiaryContainer = p.text,
+        background = p.bg, onBackground = p.text, surface = p.glass, onSurface = p.text,
+        surfaceVariant = p.control, onSurfaceVariant = p.textDim, surfaceTint = p.accent,
+        inverseSurface = p.text, inverseOnSurface = p.bg,
+        error = p.danger, onError = on, errorContainer = soft, onErrorContainer = p.danger,
+        outline = p.line, outlineVariant = p.line, scrim = Color.Black,
+        surfaceBright = p.glass, surfaceDim = p.bg, surfaceContainerLowest = p.bg, surfaceContainerLow = p.glass,
+        surfaceContainer = p.glass, surfaceContainerHigh = p.glass, surfaceContainerHighest = soft,
+        primaryFixed = soft, primaryFixedDim = soft, onPrimaryFixed = p.text, onPrimaryFixedVariant = p.textDim,
+        secondaryFixed = soft, secondaryFixedDim = soft, onSecondaryFixed = p.text, onSecondaryFixedVariant = p.textDim,
+        tertiaryFixed = soft, tertiaryFixedDim = soft, onTertiaryFixed = p.text, onTertiaryFixedVariant = p.textDim,
+    )
 }

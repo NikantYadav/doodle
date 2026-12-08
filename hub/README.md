@@ -209,6 +209,18 @@ system prompt. `show_panel` stays available to guests (nothing is stored).
 cached in the store, re-login happens once on a 401, and `locked`/`error` replies back off for hours. People, approaches
 and sexual-health entries are filtered out of every summary. The tool is blocked in guest mode.
 
+### LifeOS reminders and "today"
+
+`GET /api/events` can also return unasked reminders and the home screen's "today" (`plugins/lifeos/nudges.py`). The tablet
+chooses what it wants with query parameters (Settings > LifeOS; see CONTRACT.md); the hub has no env settings for this.
+Nothing is sent, and LifeOS is not read, in guest mode or when the tablet does not ask. Times are `FRIZZ_TZ`; the default
+timings follow the LifeOS phone app.
+
+Quiet hours hold back block starts and heads-ups only. Plans `social`, `places` and `swim` get a heads-up 15 minutes before. Done or skipped activities are left out, block notes
+are never read, and the summaries' private-data filter applies. LifeOS is read at most every 5 minutes (2 after a failure),
+plus once when a brief or check-in comes due so it is written from current data. Only the filtered texts are cached in the
+store, not the LifeOS state. A change in LifeOS can take up to 5 minutes to show.
+
 ### Articles
 
 `find_articles(topic?, publication?, open_best?)` and `open_article(ref)`. Candidates come only from the feeds in

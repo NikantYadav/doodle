@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Optional
 
 import asyncio
+import logging
 import time
 
 import config
@@ -20,6 +21,7 @@ from pydantic import BaseModel
 from registry import get_registry
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+log = logging.getLogger("frizz")
 app = FastAPI(title="Frizz hub", docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -225,12 +227,29 @@ async def call_tool(name: str, request: Request, body: dict = Body(default={})):
 
 
 @app.get("/api/events", dependencies=[Depends(require_key)])
-async def events(since: int = Query(default=0)):
+async def events(request: Request, since: int = Query(default=0)):
     from plugins.reminders import due_events  # reminders are served via the plugin's store
 
-    ctx = make_ctx()
-    now_ms = config.now_ms()
-    return {"events": await due_events(ctx, since, now_ms), "now": now_ms}
+    ctx = make_ctx(guest=is_guest(request))
+    now_ms = int(ctx.now().timestamp() * 1000)
+    out = await due_events(ctx, since, now_ms)
+    body = {"events": out, "now": now_ms}
+    asked = request.query_params.get("nudges") == "1" or request.query_params.get("today") == "1"
+    lifeos = get_registry().plugins.get("lifeos")
+    if asked and not ctx.guest and lifeos is not None:
+        if lifeos.missing_config():
+            body["lifeos"] = {"status": "off"}
+        else:
+            try:
+                from plugins.lifeos.nudges import for_tablet
+
+                events, info = await for_tablet(ctx, now_ms, request.query_params)
+                out += events
+                body["lifeos"] = info
+            except Exception as e:  # noqa: BLE001  - reminders must be delivered whatever LifeOS does
+                log.warning("LifeOS nudges failed: %s", type(e).__name__)
+                body["lifeos"] = {"status": "error"}
+    return body
 
 
 # Wrap last so it sees requests before routing.

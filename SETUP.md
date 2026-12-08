@@ -200,6 +200,10 @@ LIFEOS_PASSWORD=your-password
 Frizz can only **read** (it never changes anything), keeps people and private health entries out of what it says, and
 turns the tool off while guest mode is on. On Vercel, mark `LIFEOS_PASSWORD` as **Sensitive**.
 
+With LifeOS set up, the tablet's home screen shows what is on now, what is next and what is left, and Frizz speaks up
+**without being asked** (never in guest mode). Everything about that (which blocks, what times, quiet hours, voice or
+chime, or off) is in the app under **Settings > LifeOS**. It needs the matching app and hub versions.
+
 ### Tokens fetched ahead of time (advanced, normally leave alone)
 
 `FRIZZ_TOKEN_NEW_SESSION_MIN` (default 240) is how long a fetched voice token can still start a session, and

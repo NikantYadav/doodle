@@ -25,6 +25,7 @@ import kotlin.math.sin
  * state: idle | idle_full | listening | thinking | speaking | speaking_card | error | alarm | reminder | reader | video | web | panel_* | pinned ...
  *   ans_<weather|compare|recipe|schedule>[_talk]   answer elements while idle / while talking (extra `mood` overrides the mood)
  *   sheet_video                                    answer over a playing video;  mood_<warm|cool|fresh|sunny|calm|alert>[_talk]  mood only
+ *   today | today_full                              home screen with the LifeOS card (full: also pinned panels and a card)
  *   extra `home` = "clock=large,position=right,..." applies set_home first (same logic as the tool); `reset_home` resets it
  * extras: shot <name> (PixelCopy to files/shots/<name>.png; pull with run-as), theme dark|light|system, , hub (url; also sets a dummy device key), use24h (bool)
  */
@@ -64,7 +65,7 @@ class DemoReceiver : BroadcastReceiver() {
         AssistantState.update {
             val base = it.copy(phase = Phase.IDLE, card = null, timers = emptyList(), alarmRinging = false, reminder = null, error = null,
                 inputText = "", outputText = "", weather = weather, hubReachable = true, wakeWordActive = true, wakeWordLabel = "Hey Jarvis", status = "",
-                screen = null, pinnedPanels = emptyList(), guest = false, answer = null)
+                screen = null, pinnedPanels = emptyList(), guest = false, answer = null, life = null)
             val talk = st.endsWith("_talk")
             val key = st.removeSuffix("_talk")
             fun answerOf(name: String, screenOpen: Boolean = false): dev.frizz.tablet.service.Answer {
@@ -94,6 +95,16 @@ class DemoReceiver : BroadcastReceiver() {
                 "pinned" -> base.copy(pinnedPanels = DemoData.pinned)
                 "pinned_card" -> base.copy(pinnedPanels = DemoData.pinned, card = list, timers = timers.take(1))
                 "guest" -> base.copy(guest = true)
+                "today", "today_full" -> base.copy(
+                    life = dev.frizz.tablet.data.LifeDay(
+                        "ok", java.time.LocalDate.now().toString(),
+                        listOf(dev.frizz.tablet.data.LifeBlock(now - 20 * 60_000L, "Deep work"), dev.frizz.tablet.data.LifeBlock(now + 70 * 60_000L, "Lunch")),
+                        listOf("Protein", "Water plants", "Call mum", "Stretch"), 2,
+                    ),
+                    lifeAt = now,
+                    pinnedPanels = if (st == "today_full") DemoData.pinned else emptyList(),
+                    card = if (st == "today_full") UiCard("list", "LifeOS", items = listOf("Now: Deep work.", "Still left today: Protein.")) else null,
+                )
                 "reader" -> base.copy(screen = Screen.Article("The invisible craft of a good reading screen", "Notes on measure, leading and contrast", "file:///android_asset/demo/art.png", "https://example.com/essay", DemoData.articleText))
                 "reader_speaking" -> base.copy(phase = Phase.SPEAKING, outputText = "Here is the essay. Say read it to me, or close.", screen = Screen.Article("The invisible craft of a good reading screen", "Notes on measure, leading and contrast", null, "https://example.com/essay", DemoData.articleText))
                 "panel_trip" -> base.copy(screen = Screen.PanelView(DemoData.trip))

@@ -238,7 +238,7 @@ class ScreenManager(
         setScreen(null)
         pinnedJob?.cancel()
         AssistantState.update {
-            it.copy(guest = on, card = null, inputText = "", outputText = "", pinnedPanels = emptyList(), screen = null, videoPlaying = false, answer = null)
+            it.copy(guest = on, card = null, inputText = "", outputText = "", pinnedPanels = emptyList(), screen = null, videoPlaying = false, answer = null, life = null)
         }
         refreshPinned()
     }

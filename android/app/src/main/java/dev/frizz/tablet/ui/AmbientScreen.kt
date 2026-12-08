@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -261,6 +262,7 @@ private fun HomeLandscape(state: UiState, settings: Settings, minute: ZonedDateT
     Row(Modifier.fillMaxSize().padding(horizontal = 72.dp, vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(56.dp)) {
         @Composable fun clockSide(m: Modifier) = Column(m.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = alignOf(look.position)) {
             if (look.clock != ClockSize.HIDDEN) ClockBlock(minute, settings, clockSize = 224f * look.clock.scale, align = alignOf(look.position))
+            TodayCard(state, settings, minute, Modifier.padding(top = 24.dp).widthIn(max = 620.dp).fillMaxWidth())
             if (look.pinned && state.pinnedPanels.isNotEmpty()) {
                 Spacer(Modifier.height(28.dp))
                 PinnedRow(state)
@@ -288,6 +290,7 @@ private fun HomePortrait(state: UiState, settings: Settings, minute: ZonedDateTi
             if (look.clock != ClockSize.HIDDEN) ClockBlock(minute, settings, clockSize = 188f * look.clock.scale, align = align)
             if (look.weather) state.weather?.let { Spacer(Modifier.height(24.dp)); WeatherGlance(it, compact = true) }
         }
+        TodayCard(state, settings, minute, Modifier.padding(top = 24.dp).fillMaxWidth())
         Spacer(Modifier.weight(1f))
         if (look.pinned) {
             PinnedRow(state, Modifier.fillMaxWidth())

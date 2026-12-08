@@ -32,6 +32,8 @@ data class Settings(
     val lyricsOffsetMs: Int = 0,
     /** Home screen look, changed by the set_home tool or reset in Settings > Display. */
     val home: HomeLook = HomeLook(),
+    /** Unasked LifeOS reminders and the home "today" card (Settings > LifeOS). */
+    val nudges: NudgePrefs = NudgePrefs(),
 ) {
     val configured: Boolean get() = hubUrl.isNotBlank() && deviceKey.isNotBlank()
     val wakeWordEnabled: Boolean get() = wakeWord != WakeModels.OFF
@@ -77,10 +79,40 @@ class SettingsStore private constructor(ctx: Context) {
             date = prefs.getBoolean("homeDate", true), pinned = prefs.getBoolean("homePinned", true),
             accent = HomeLogic.accentOf(prefs.getString("homeAccent", null)),
         ),
+        nudges = loadNudges(),
     )
 
+    private fun loadNudges(): NudgePrefs {
+        val d = NudgePrefs()
+        fun time(key: String, def: String) = NudgeLogic.time(prefs.getString(key, null)) ?: def
+        return NudgePrefs(
+            on = prefs.getBoolean("nudgeOn", d.on),
+            blocks = prefs.getString("nudgeBlocks", null)?.takeIf { it in listOf("all", "key", "off") } ?: d.blocks,
+            headsUp = prefs.getBoolean("nudgeHeadsUp", d.headsUp),
+            morningOn = prefs.getBoolean("nudgeMorningOn", d.morningOn),
+            morning = time("nudgeMorning", d.morning),
+            checkins = prefs.getString("nudgeCheckins", null)?.let { NudgeLogic.times(it.split(',')) } ?: d.checkins,
+            quietOn = prefs.getBoolean("nudgeQuietOn", d.quietOn),
+            quietFrom = time("nudgeQuietFrom", d.quietFrom),
+            quietTo = time("nudgeQuietTo", d.quietTo),
+            sound = prefs.getString("nudgeSound", null)?.takeIf { it in listOf("voice", "chime", "silent") } ?: d.sound,
+            chimeOverMedia = prefs.getBoolean("nudgeChimeOverMedia", d.chimeOverMedia),
+            today = prefs.getBoolean("nudgeToday", d.today),
+        )
+    }
+
+    /** When guest mode was last switched off: LifeOS reminders that fell due before then are not read out afterwards. */
+    val nudgesNotBefore: Long get() = prefs.getLong("nudgesNotBefore", 0L)
+
     fun save(s: Settings) {
+        if (current.guestMode && !s.guestMode) prefs.edit().putLong("nudgesNotBefore", System.currentTimeMillis()).apply()
+        val n = s.nudges
         prefs.edit()
+            .putBoolean("nudgeOn", n.on).putString("nudgeBlocks", n.blocks).putBoolean("nudgeHeadsUp", n.headsUp)
+            .putBoolean("nudgeMorningOn", n.morningOn).putString("nudgeMorning", n.morning)
+            .putString("nudgeCheckins", n.checkins.joinToString(","))
+            .putBoolean("nudgeQuietOn", n.quietOn).putString("nudgeQuietFrom", n.quietFrom).putString("nudgeQuietTo", n.quietTo)
+            .putString("nudgeSound", n.sound).putBoolean("nudgeChimeOverMedia", n.chimeOverMedia).putBoolean("nudgeToday", n.today)
             .putString("hubUrl", s.hubUrl.trim())
             .putString("deviceKey", s.deviceKey.trim())
             .putString("wakeWord", s.wakeWord)

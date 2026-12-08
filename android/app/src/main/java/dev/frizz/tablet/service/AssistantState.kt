@@ -37,6 +37,9 @@ data class UiState(
     val videoPlaying: Boolean = false,
     /** Answer elements (or just a mood) on the normal screen; see [AnswerLogic]. Never a full-screen [screen]. */
     val answer: Answer? = null,
+    /** Today from LifeOS (never set in guest mode) and when it arrived. */
+    val life: dev.frizz.tablet.data.LifeDay? = null,
+    val lifeAt: Long = 0,
 )
 
 /** Full-screen content. [nonce] changes when the same content is re-opened so players restart. */

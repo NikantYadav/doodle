@@ -56,7 +56,7 @@ data class ToolResult(
 )
 
 data class HubEvent(val id: String, val type: String, val text: String, val at: Long)
-data class EventsResponse(val events: List<HubEvent>, val now: Long)
+data class EventsResponse(val events: List<HubEvent>, val now: Long, val life: dev.frizz.tablet.data.LifeDay? = null)
 
 object HubParsing {
     fun parseSession(body: String): SessionInfo {
@@ -137,7 +137,25 @@ object HubParsing {
                 at = e["at"]?.jsonPrimitive?.longOrNull ?: 0L,
             )
         } ?: emptyList()
-        return EventsResponse(events, o["now"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis())
+        return EventsResponse(events, o["now"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis(), parseLife(o["lifeos"]))
+    }
+
+    private fun parseLife(el: kotlinx.serialization.json.JsonElement?): dev.frizz.tablet.data.LifeDay? {
+        val o = el as? JsonObject ?: return null
+        fun text(e: kotlinx.serialization.json.JsonElement?) = (e as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+        val blocks = (o["blocks"] as? JsonArray).orEmpty().mapNotNull { b ->
+            val pair = b as? JsonArray ?: return@mapNotNull null
+            val at = (pair.getOrNull(0) as? kotlinx.serialization.json.JsonPrimitive)?.longOrNull
+            val title = text(pair.getOrNull(1))
+            if (at == null || title.isNullOrBlank()) null else dev.frizz.tablet.data.LifeBlock(at, title)
+        }
+        return dev.frizz.tablet.data.LifeDay(
+            status = text(o["status"]) ?: "error",
+            date = text(o["date"]).orEmpty(),
+            blocks = blocks,
+            left = (o["left"] as? JsonArray).orEmpty().mapNotNull { text(it) },
+            tasks = text(o["tasks"])?.toIntOrNull() ?: 0,
+        )
     }
 
     fun buildToolBody(args: JsonObject): String =

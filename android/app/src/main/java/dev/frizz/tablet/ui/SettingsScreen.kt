@@ -75,6 +75,7 @@ import kotlinx.coroutines.launch
 private enum class Sec(val title: String, val blurb: String) {
     Connection("Connection", "Your Frizz hub"),
     Wake("Wake word", "Offline detection"),
+    LifeOS("LifeOS", "Your day on screen, and what Frizz says without being asked"),
     Display("Display", "Theme and clock"),
     Audio("Audio", "Microphone and conversation"),
     Music("Music", "Now playing and lyrics"),
@@ -192,6 +193,7 @@ fun SettingsScreen(store: SettingsStore, onRequestMic: () -> Unit, onClose: () -
                 OutlinedButton(onClick = { showWakeDiag = true }, modifier = Modifier.height(52.dp)) { Text("Wake word diagnostics", fontSize = 16.sp) }
                 Text("Offline microWakeWord models by ESPHome (Apache-2.0). No account or key needed.", fontSize = 13.sp, color = pal.textFaint)
             }
+            Sec.LifeOS -> LifeSettingsSection(store, live)
             Sec.Display -> {
                 Text("Theme", fontSize = 17.sp, fontWeight = FontWeight.Medium)
                 Segmented(
@@ -307,7 +309,7 @@ private fun SaveBar(canSave: Boolean, hasCancel: Boolean, onSave: () -> Unit, on
 }
 
 @Composable
-private fun Segmented(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+internal fun Segmented(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
     val pal = LocalPalette.current
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(pal.control).padding(4.dp)) {
         options.forEach { (label, v) ->
@@ -328,7 +330,7 @@ private fun launch(ctx: Context, i: Intent) {
 }
 
 @Composable
-private fun ToggleRow(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
+internal fun ToggleRow(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, fontSize = 17.sp, modifier = Modifier.weight(1f).padding(end = 16.dp))
         Switch(value, onChange)

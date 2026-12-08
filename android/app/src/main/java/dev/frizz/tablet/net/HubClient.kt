@@ -84,8 +84,9 @@ class HubClient(
         return HubParsing.parseToolResult(exec(r, toolHttp))
     }
 
-    suspend fun events(since: Long): EventsResponse =
-        HubParsing.parseEvents(exec(req("/api/events?since=$since").get().build()))
+    /** [extra] = further query parameters, each starting with "&" (the LifeOS settings). */
+    suspend fun events(since: Long, extra: String = ""): EventsResponse =
+        HubParsing.parseEvents(exec(req("/api/events?since=$since$extra").get().build()))
 
     // ---- panels / apps -----------------------------------------------------------------------------
 

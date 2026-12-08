@@ -10,6 +10,8 @@ import dev.frizz.tablet.audio.FocusHelper
 import dev.frizz.tablet.audio.MicStreamer
 import dev.frizz.tablet.audio.PcmPlayer
 import dev.frizz.tablet.audio.Sounds
+import dev.frizz.tablet.data.NudgeLogic
+import dev.frizz.tablet.data.NudgeSound
 import dev.frizz.tablet.data.SettingsStore
 import dev.frizz.tablet.live.AudioGate
 import dev.frizz.tablet.live.FunctionResponse
@@ -105,6 +107,13 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     private var reminderJob: Job? = null
     private var weatherJob: Job? = null
     private val pendingReminders = ArrayDeque<String>()
+    /** LifeOS nudges that arrived during a conversation; dropped if guest mode comes on. */
+    private val pendingNudges = ArrayDeque<String>()
+    /** Lowers other audio only while a nudge is spoken (separate from the conversation's focus). */
+    private val nudgeFocus = FocusHelper(ctx)
+    private var nudgeFocusJob: Job? = null
+    /** Asks the reminder poll to run now, e.g. after a LifeOS setting changed. */
+    private val pollNow = Channel<Unit>(Channel.CONFLATED)
     private val seenEvents = LinkedHashSet<String>().also { it.addAll(settings.seenEventIds) }
 
     @Volatile private var sessionRunning = false
@@ -140,13 +149,21 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         AssistantState.update { it.copy(guest = g0) }
         if (settingsJob == null) settingsJob = scope.launch {
             var lastGuest = g0
+            var lastNudges = settings.current.nudges
             settings.flow.collect { s ->
+                if (s.nudges != lastNudges) {
+                    lastNudges = s.nudges
+                    if (!s.nudges.on) { pendingNudges.clear(); sounds.stopSpeaking() }
+                    pollNow.trySend(Unit)
+                }
                 if (s.guestMode != lastGuest) {
                     lastGuest = s.guestMode
                     pendingText.clear()
+                    if (s.guestMode) { pendingNudges.clear(); sounds.stopSpeaking() }   // nothing private for the guests
                     prefetcher.discard()
                     screens.onGuestChanged(s.guestMode)
                     nowPlaying.clearHubCard()
+                    pollNow.trySend(Unit)
                 } else prefetcher.poke()      // hub URL / key may have changed: a cached session of another hub is never used
             }
         }
@@ -169,6 +186,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         healthJob?.cancel(); healthJob = null
         wake.stop(); mic.stop(); player.stop()
         timers.shutdown()
+        nudgeFocusJob?.cancel(); nudgeFocus.release()
         sounds.release()
         pollJob?.cancel(); weatherJob?.cancel(); weatherJob = null; pollJob = null
         AssistantState.update { it.copy(serviceRunning = false, wakeWordActive = false, phase = Phase.IDLE) }
@@ -623,13 +641,20 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
             try {
                 if (settings.current.configured) {
                     val since = settings.eventsSince.takeIf { it > 0 } ?: System.currentTimeMillis()
-                    val resp = hub.events(since)
+                    val resp = hub.events(since, NudgeLogic.query(settings.current.nudges))
                     settings.eventsSince = resp.now
-                    AssistantState.update { it.copy(hubReachable = true) }
+                    val s = settings.current
+                    AssistantState.update {
+                        // Checked again here: guest mode may have come on while the request was under way.
+                        it.copy(hubReachable = true, life = resp.life?.takeUnless { _ -> s.guestMode }, lifeAt = System.currentTimeMillis())
+                    }
                     val fresh = resp.events.filter { it.id.isEmpty() || seenEvents.add(it.id) }
                     while (seenEvents.size > 200) seenEvents.remove(seenEvents.first())
                     if (fresh.isNotEmpty()) settings.seenEventIds = seenEvents.toList()
-                    fresh.forEach { onReminder(it.text) }
+                    val (nudges, reminders) = fresh.partition { it.type == "lifeos" }
+                    reminders.forEach { onReminder(it.text) }
+                    // Together they are one announcement: one chime, one card.
+                    onNudges(nudges.filter { it.at >= settings.nudgesNotBefore }.map { it.text })
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -637,7 +662,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
                 Log.d(TAG, "poll failed: ${e.message}")
                 AssistantState.update { it.copy(hubReachable = false) }
             }
-            delay(30_000)
+            withTimeoutOrNull(30_000) { pollNow.receive() }
         }
     }
 
@@ -670,9 +695,44 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         announce(text)
     }
 
+    /**
+     * Something from LifeOS that nobody asked for: a card and, as chosen in Settings, a chime or a spoken line. Never a
+     * full-screen alert to dismiss. [mediaStarting]: a song or video was just asked for and may not be audible yet.
+     */
+    private fun onNudges(texts: List<String>, mediaStarting: Boolean = false) {
+        val s = settings.current
+        // Checked here too: the request may have left before guest mode or the switch changed.
+        if (texts.isEmpty() || s.guestMode || !s.nudges.on) return
+        if (sessionActive) { pendingNudges.addAll(texts); return }
+        val spoken = texts.joinToString(" ")
+        val lines = spoken.split(Regex("(?<=\\.) "))
+        showCard(if (lines.size > 1) UiCard("list", "LifeOS", items = lines) else UiCard("text", "LifeOS", spoken))
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        // Our own voice counts as "music" to Android, so a nudge still being spoken is not mistaken for media.
+        val playing = mediaStarting || AssistantState.state.value.videoPlaying || (!sounds.speaking && am.isMusicActive)
+        when (NudgeLogic.sound(s.nudges, playing)) {
+            NudgeSound.SILENT -> Unit
+            NudgeSound.CHIME -> sounds.chime(true)
+            NudgeSound.VOICE -> {
+                if (playing) nudgeFocus.request(dev.frizz.tablet.audio.FocusKind.MAY_DUCK)
+                sounds.chime(true); sounds.speak(spoken)
+                if (playing) {
+                    nudgeFocusJob?.cancel()
+                    nudgeFocusJob = scope.launch {
+                        withTimeoutOrNull(60_000) { do delay(500) while (sounds.speaking) }
+                        nudgeFocus.release()
+                    }
+                }
+            }
+        }
+    }
+
     private fun announce(text: String) { sounds.chime(true); sounds.speak("Reminder. $text") }
 
     private fun flushReminders() {
         while (pendingReminders.isNotEmpty()) announce(pendingReminders.removeFirst())
+        val waiting = pendingNudges.toList()
+        pendingNudges.clear()
+        onNudges(waiting, mediaStarting = roomTaken)
     }
 }

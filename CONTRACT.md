@@ -129,8 +129,8 @@ unlimited. `models[].active` marks the model that would be picked right now for 
 - `{"type":"video","video_id":"<11 chars>","title","subtitle","image"}`: open the full-screen YouTube player.
 - `{"type":"article","title","subtitle","image","url":"https://...","text":"plain text paragraphs separated by \n\n"}`:
   open the native reader; `text` may be empty, then offer/open `url` in the web view.
-- `{"type":"panel","panel":<Panel>}`: show a generated screen.
-- `{"type":"display","title","html"}`: a free-form screen drawn by Frizz, see "Display".
+- `{"type":"panel","panel":<Panel>}`: answer elements on the normal screen, see "Adaptive screen".
+- `{"type":"mood","mood":"..."}`: only tint the screen, see "Adaptive screen".
 Unknown types fall back to a text card.
 
 ## Panel (Frizz-generated UI): data only, fixed depth, rendered natively. No HTML, no scripts.
@@ -169,20 +169,44 @@ Checklist ticks are sent with `POST /api/panels/{id}/check {"section":0,"item":1
   refuses those tools with `{"error":"Guest mode is on"}`, and returns no pinned panels or saved apps. Toggling it discards the
   prefetched session.
 
-## Display: Frizz can show ANYTHING on its screen (user decision, replaces "Generated apps")
-The user does not want Frizz to build apps. Frizz draws what it wants to show, at once, while it talks. There is no build job, no second
-model call, no saved app, no app state and no JavaScript. Panels stay for structured info with native checklists and pins.
-- Hub tool `display(title, html)`: the Live model writes `html` itself, a compact BODY FRAGMENT (HTML, inline CSS, `<style>`, inline SVG,
-  CSS animation). Target under 4 KB, hard limit 40 KB. Calling it again replaces what is on screen; that is also how Frizz changes it.
-- Response: `{"result":{"shown":"<title>"},"ui":{"type":"display","title":"...","html":"<!DOCTYPE html>..."}}`. `ui.html` is a COMPLETE document:
-  the hub sanitises the fragment with an allowlist (no script, event handlers, forms, frames, links, remote URLs, `@import`) and wraps it in
-  its own page with the house stylesheet, so the look can change without a new APK. The fragment alone must look good with no CSS of its own.
-- Theme: the document's root is exactly `<html data-theme="auto">`. The tablet replaces `auto` with `light` or `dark` before loading, and reloads
-  when the theme changes. The stylesheet defines both sets of colours as CSS variables.
-- Tablet: full screen in a WebView with JavaScript OFF, no bridge, all network, file and content access blocked, all navigation blocked, and a
-  CSP of `default-src 'none'; style-src 'unsafe-inline'; img-src data:`. Native close button; closes by voice like other screens; content may
-  scroll. The voice session keeps running on top. An empty or oversized `html` falls back to a text card with the title.
-- Nothing is stored. Guests may use it.
+## Adaptive screen: Frizz's own frontend changes with the answer (user decision, replaces "Display")
+No drawing tool, no HTML, no WebView for generated content, no generated apps. Frizz composes NATIVE elements; the normal talking/home
+screen rearranges around them. `display` is removed from hub and tablet (an old `display` card falls back to a text card).
+
+### Answer elements: hub tool `show_panel(title?, subtitle?, mood?, sections?)`
+- Same tool name, `ui` type and Panel JSON as above, so old and new hub/APK work together. `accent` is no longer declared to the model but is
+  still accepted and stored; without it the hub derives it from the mood (warm, sunny: amber; cool: blue; fresh: green; calm: teal; alert: rose).
+- Panel gains optional `"mood":"neutral|warm|cool|fresh|sunny|calm|alert"` (unknown or missing = neutral).
+- Section gains optional `"width":"half|full"` (missing = the tablet decides). Two consecutive halves sit side by side when there is room.
+- New section kinds: `hero` (one large value: first item's value, title = caption, detail = small line, optional icon),
+  `tiles` (a horizontal row of small tiles such as a forecast: each item title, value, detail, icon),
+  `compare` (2 to 4 options side by side: each item title = option, value = headline, cells = its points, `columns` = label of each point).
+- Item gains optional `"icon":"sun|cloud|rain|snow|storm|fog|wind|moon"`; anything else is dropped.
+- Mood only: `sections` empty or missing with a non-neutral `mood` -> `{"result":{"mood":"..."},"ui":{"type":"mood","mood":"..."}}`; nothing stored.
+- The model uses it on its own when an answer has parts, numbers, steps, options or times. Not for one-line facts, small talk, timers or
+  music/video requests. It chooses the kinds that fit the question, keeps it short, and speaks only a brief summary.
+
+### Tablet behaviour
+- A `panel` card becomes `UiState.answer` (with its mood), NOT a full-screen screen. While talking: the orb and transcript shrink and move aside
+  and the elements take the main area (landscape: orb column at the side; portrait: orb on top). Elements enter one after another; a panel with
+  the same id updates in place.
+- It outlives the conversation: on the idle home screen the clock shrinks and the elements stay. Removed by its close button, `close_screen`, a
+  new panel, guest toggle, or timeout: 5 min after the conversation ended or the last touch; 45 min if it has a checklist or steps.
+- Expand opens the full-screen panel view (also used by pinned panels). Ticks and `say` taps work everywhere.
+- If a video, article, web page or panel view is open, it stays open and the answer shows as a sheet over it until closed or the conversation ends.
+  `close_screen` closes that sheet first, then the screen, then the answer.
+- Lyrics never cover an answer. Timers, reminders and the song card stay reachable.
+- Mood tints the background, orb and accent of the talking/home screen smoothly, in both themes, then returns to normal when the answer goes
+  (mood only: 2 min after the conversation). Album tint applies only when there is no mood. Error colours always win. Text contrast is never reduced.
+- `show_panel` and `set_home` never count as "something else was asked" for the rule that songs and videos take the room.
+
+### Home look: device tool `set_home(clock?, position?, weather?, greeting?, date?, pinned?, accent?, theme?, reset?)`
+- `clock`: small|normal|large|hidden|smaller|larger. `position`: left|center|right (the clock; landscape moves the orb column to the other side).
+  `weather|greeting|date|pinned`: bool (false hides). `accent`: default|teal|green|blue|amber|red. `theme`: dark|light|system. `reset`: true restores
+  all defaults first (theme included).
+- Stored on the tablet, kept across restarts; applies at once. Only named fields change. Returns `{"ok":true,"look":{...all current values}}`, or
+  `{"ok":false,"error":"..."}` if nothing valid was given. No purple or pink: an unknown accent is an error listing the choices.
+- The orb can not be hidden (it is the tap-to-talk button). Settings > Display has "Reset home look".
 
 ## Lyrics (tablet only; the hub just declares the tool)
 - Device tool `show_lyrics(on: bool)` → `{"ok":true,"synced":bool}` or `{"ok":false,"error":"No lyrics found for this song"}`.

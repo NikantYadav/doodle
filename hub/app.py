@@ -89,9 +89,16 @@ async def health():
             search["month"] = await tavily.usage(st)
         except Exception:  # noqa: BLE001
             pass
+    try:
+        from plugins.spotify import qstash_status
+
+        qstash = await qstash_status(st)
+    except Exception as e:  # noqa: BLE001  - health must not fail because of this
+        qstash = {"error": type(e).__name__}
     return {
         "ok": True,
         "search": search,
+        "qstash": qstash,
         "plugins": [p.name for p in reg.enabled_plugins()],
         "plugin_status": {
             s.name: {"enabled": s.enabled, "missing_env": s.missing_env, "error": s.error, "tools": s.tools}

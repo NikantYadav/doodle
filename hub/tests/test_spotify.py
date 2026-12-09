@@ -315,6 +315,31 @@ def test_housekeeping_goes_to_qstash_and_runs_when_it_calls_back(client, sp_env,
     assert _steps(mock)[-1] == "create" and len(_steps(mock)) == 4
 
 
+def _qstash_health(client):
+    return client.get("/api/health", headers=HEADERS).json()["qstash"]
+
+
+def test_health_says_whether_qstash_is_set_up_and_what_happened(client, sp_env, mock, monkeypatch):
+    import asyncio
+    asyncio.run(put_tokens())
+    _setup_play(mock)
+    assert _qstash_health(client) == {"configured": False, "url": "https://qstash.upstash.io", "last": None}
+    monkeypatch.setenv("QSTASH_TOKEN", "qt")
+    assert _qstash_health(client)["configured"] is True
+    call(client, "play", uri="spotify:track:t0")  # a local-looking address
+    last = _qstash_health(client)["last"]
+    assert last["ok"] is False and "public https" in last["why"] and "testserver" in last["why"]
+    _qstash(mock, status=401)
+    _public_play(client, "spotify:track:t1")
+    last = _qstash_health(client)["last"]
+    assert last["ok"] is False and "HTTP 401" in last["why"]
+    mock.routes[:] = [r for r in mock.routes if r[1] != "qstash"]
+    _qstash(mock)
+    _public_play(client, "spotify:track:t2")
+    assert _qstash_health(client)["last"]["ok"] is True and _qstash_health(client)["last"]["why"] == "handed to QStash"
+    assert "qt" not in json.dumps(client.get("/api/health", headers=HEADERS).json())  # never the token
+
+
 def test_housekeeping_route_needs_the_one_time_key(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())

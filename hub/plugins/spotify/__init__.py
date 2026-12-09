@@ -52,6 +52,7 @@ DEVICE_SETTLE_SECONDS = 0.7  # tests set this to 0
 VERIFY_POLLS = 6
 VERIFY_SECONDS = 0.7  # between checks that the right song started; tests set this to 0
 PLAY_KEY = "spotify:play_ctx"  # {"current": playing Frizz playlist, "old": ids to remove}; once {"ids": [..], "last": n}
+QSTASH_LAST = "spotify:qstash:last"  # what the latest hand-off to QStash did, for /api/health
 PLAY_SPARE = "spotify:play_spare"  # id of the empty Frizz playlist waiting for the next song
 QSTASH_URL = "https://qstash.upstash.io"  # the region of the token decides: QSTASH_URL in the environment overrides this
 PLAY_NAME = "Frizz"
@@ -464,12 +465,28 @@ async def run_chores(sp: Spotify, job: dict) -> None:
             raise result
 
 
+async def qstash_status(store) -> dict:
+    """For /api/health: is QStash set up, and what happened the last time the hub tried to use it."""
+    url = config.env("QSTASH_URL") or QSTASH_URL
+    return {"configured": bool(config.env("QSTASH_TOKEN")), "url": url, "last": await store.get(QSTASH_LAST)}
+
+
 async def hand_off(sp: Spotify, job: dict) -> bool:
     """Give run_chores to QStash: it calls the hub back as a request of its own and retries it if that fails. The callback address
     carries a random one-time key (the job waits in the store under it), so nothing secret is sent. False = do not rely on it."""
     token, base = config.env("QSTASH_TOKEN"), sp.ctx.base_url
-    if not token or not base.startswith("https://") or "localhost" in base or "127.0.0.1" in base:
-        return False  # QStash can only reach a public https address
+
+    async def note(ok: bool, why: str) -> bool:
+        try:
+            await sp.ctx.store.set(QSTASH_LAST, {"ok": ok, "why": why, "at": int(time.time())}, ttl=7 * 86400)
+        except Exception:  # noqa: BLE001  - only a note for /api/health
+            pass
+        return ok
+
+    if not token:
+        return False
+    if not base.startswith("https://") or "localhost" in base or "127.0.0.1" in base:
+        return await note(False, f"QStash can only reach a public https address, this request came in as {base}")
     try:
         key = secrets.token_urlsafe(24)
         await sp.ctx.store.set(f"spotify:chore:{key}", job, ttl=900)
@@ -479,11 +496,12 @@ async def hand_off(sp: Spotify, job: dict) -> bool:
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Upstash-Retries": "2"},
                 content="{}", timeout=4.0)
         if r.status_code == 200:
-            return True
+            return await note(True, "handed to QStash")
         log.warning("spotify: QStash refused the housekeeping (HTTP %s)", r.status_code)
+        return await note(False, f"QStash answered HTTP {r.status_code}: {r.text[:120]}")
     except Exception as e:  # noqa: BLE001
         log.warning("spotify: QStash could not be reached: %s", type(e).__name__)
-    return False
+        return await note(False, f"QStash could not be reached ({type(e).__name__})")
 
 
 @router.post("/housekeeping/{key}")

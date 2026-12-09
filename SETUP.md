@@ -142,7 +142,7 @@ vercel
 ### Optional: make "play a song" tidy up reliably (free, QStash)
 When you ask for a song, Frizz plays it from a one-song playlist so Spotify carries on with similar music afterwards. The song
 starts first; creating the next empty playlist and removing the old one happen right after. Vercel may cut that part off. Nothing
-breaks if it does (the next song is just a little slower and clears the leftovers), but **Upstash QStash** makes it certain: it
+breaks if it does (the next song then plays from its album, so Spotify carries on from the album rather than similar music, and the leftovers are cleared), but **Upstash QStash** makes it certain: it
 calls your hub back and retries. It is free (1,000 messages a day, about one per song).
 
 **Easiest, from Vercel** (you already have Upstash there):

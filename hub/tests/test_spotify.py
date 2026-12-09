@@ -98,8 +98,8 @@ def test_play_search_and_device_targeting(client, sp_env, mock, monkeypatch):
         "type": "track", "name": "Bohemian Rhapsody", "uri": "spotify:track:t1",
         "artists": [{"name": "Queen"}], "album": {"images": [{"url": "http://img"}]}}]}})
     mock_play_lists(mock)
-    mock.add("PUT", "/v1/me/player/play", None)
     mock.add("PUT", "/v1/me/player", None)
+    _ready("sp1")
     j = call(client, "play", query="bohemian rhapsody")
     assert j["result"]["playing"] == "Bohemian Rhapsody" and j["result"]["device"] == "Lenovo Tab Frizz"
     assert j["ui"] == {"type": "now_playing", "title": "Bohemian Rhapsody", "subtitle": "Queen", "image": "http://img"}
@@ -108,8 +108,29 @@ def test_play_search_and_device_targeting(client, sp_env, mock, monkeypatch):
     assert json.loads(transfer[0][2]) == {"device_ids": ["tab"], "play": False}
     play = mock.hits("PUT", "/me/player/play")[0]
     assert "device_id=tab" in play[1]
-    assert json.loads(play[2]) == {"context_uri": "spotify:playlist:new1", "offset": {"uri": "spotify:track:t1"}}
+    assert json.loads(play[2]) == {"context_uri": "spotify:playlist:sp1", "offset": {"uri": "spotify:track:t1"}}
     assert "limit=5" in mock.hits("GET", "/v1/search")[0][1]
+
+
+def _now(uri, context=None):
+    return {"is_playing": True, "item": {"type": "track", "name": "x", "uri": uri}, "context": {"uri": context} if context else None}
+
+
+def sim_player(mock):
+    """A player that plays what it is told to: GET /me/player shows the last PUT /me/player/play."""
+    state = {"now": {}}
+
+    def put(req):
+        body = json.loads(req.content or b"{}")
+        if body.get("context_uri"):
+            first = (body.get("offset") or {}).get("uri") or "spotify:track:first"
+            state["now"] = _now(first, body["context_uri"])
+        elif body.get("uris"):
+            state["now"] = _now(body["uris"][0])
+        return None
+
+    mock.add("PUT", "/v1/me/player/play", put)
+    return state
 
 
 def mock_play_lists(mock, existing=()):
@@ -123,7 +144,6 @@ def mock_play_lists(mock, existing=()):
     mock.add("POST", "/v1/me/playlists", create)
     mock.add("POST", "/items", {"snapshot_id": "s"})
     mock.add("DELETE", "/v1/me/library", None)
-    mock.add("GET", "/v1/me/player", {"context": None})  # add device routes first: this also matches them
     return made
 
 
@@ -135,10 +155,6 @@ def _played(mock):
     return [json.loads(c[2]).get("context_uri") for c in mock.hits("PUT", "/me/player/play")]
 
 
-def _removed(mock):
-    return [u for c in mock.hits("DELETE", "/me/library") for u in parse_qs(urlparse(c[1]).query)["uris"][0].split(",")]
-
-
 def _frizz_state(client=None):
     import asyncio
     from ctx import make_ctx
@@ -148,11 +164,19 @@ def _frizz_state(client=None):
 def _spare():
     import asyncio
     from ctx import make_ctx
-    return asyncio.run(make_ctx().store.get(sp_mod.PLAY_SPARE))
+    v = asyncio.run(make_ctx().store.get(sp_mod.PLAY_SPARE))
+    return v["id"] if isinstance(v, dict) else v
+
+
+def _ready(pid="sp1", age=60):
+    """An empty Frizz playlist that has been waiting for `age` seconds."""
+    import asyncio
+    from ctx import make_ctx
+    asyncio.run(make_ctx().store.set(sp_mod.PLAY_SPARE, {"id": pid, "at": time.time() - age}))
 
 
 def _steps(mock):
-    """What was done to playlists, in order: create, add:<id>, play:<id or album>, delete:<id>."""
+    """What was done to playlists, in order: create, add:<id>, play:<playlist or album id, or "uris">, delete:<id>."""
     out = []
     for method, url, body in mock.calls:
         path = urlparse(url).path
@@ -168,11 +192,19 @@ def _steps(mock):
     return out
 
 
-def _setup_play(mock, existing=()):
+def _deletes(mock):
+    return [x for x in _steps(mock) if x.startswith("delete")]
+
+
+def _setup_play(mock, existing=(), player=True):
     mock.add("GET", "/v1/me/player/devices", {"devices": [DEVICES["devices"][0]]})
-    made = mock_play_lists(mock, existing)
-    mock.add("PUT", "/v1/me/player/play", None)
-    return made
+    if player:
+        state = sim_player(mock)
+        mock.add("GET", "/v1/me/player", lambda req: state["now"])
+    mock.add("GET", "/v1/search", {"tracks": {"items": [{
+        "type": "track", "name": "New Song", "uri": "spotify:track:new", "artists": [{"name": "A"}],
+        "album": {"uri": "spotify:album:al", "images": []}}]}})
+    return mock_play_lists(mock, existing)
 
 
 def _direct_play(uri):
@@ -182,61 +214,63 @@ def _direct_play(uri):
     return asyncio.run(sp_mod.Plugin().call("play", {"uri": uri}, make_ctx()))
 
 
-def test_first_song_creates_its_playlist_then_a_spare_after_the_reply(client, sp_env, mock):
+def test_song_plays_from_the_ready_playlist_and_the_chores_follow(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())
     made = _setup_play(mock)
+    _ready("sp1")
     call(client, "play", uri="spotify:track:t0")
-    assert [m["public"] for m in made] == [False, False] and made[0]["name"] == "Frizz" and made[0]["description"].startswith("Frizz plays")
-    assert json.loads(mock.hits("POST", "/playlists/new1/items")[0][2]) == {"uris": ["spotify:track:t0"]}
-    assert _steps(mock) == ["create", "add:new1", "play:new1", "create"]  # nothing was ready the first time
+    assert json.loads(mock.hits("POST", "/playlists/sp1/items")[0][2]) == {"uris": ["spotify:track:t0"]}
+    assert _steps(mock) == ["add:sp1", "play:sp1", "create"]  # the song first; the next ready playlist after it
+    assert [m["public"] for m in made] == [False] and made[0]["name"] == "Frizz" and made[0]["description"].startswith("Frizz plays")
+    assert _spare() == "new1" and _frizz_state() == {"current": "sp1", "old": []}
+    call(client, "play", uri="spotify:track:t1")
+    assert _steps(mock)[3:] == ["add:new1", "play:new1", "create", "delete:sp1"]  # song first, chores after
     assert _spare() == "new2" and _frizz_state() == {"current": "new1", "old": []}
 
 
-def test_next_song_uses_the_ready_playlist_and_the_housekeeping_comes_after(client, sp_env, mock):
+def test_without_a_ready_playlist_the_song_comes_from_its_album(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())
     _setup_play(mock)
-    call(client, "play", uri="spotify:track:t0")
-    first = len(_steps(mock))
-    call(client, "play", uri="spotify:track:t1")
-    assert _steps(mock)[first:] == ["add:new2", "play:new2", "create", "delete:new1"]  # song first, chores after
-    assert _spare() == "new3" and _frizz_state() == {"current": "new2", "old": []}
-    call(client, "play", uri="spotify:track:t2")
-    assert _steps(mock)[first + 4:] == ["add:new3", "play:new3", "create", "delete:new2"]
+    assert call(client, "play", query="new song")["result"]["playing"] == "New Song"
+    assert _steps(mock) == ["play:al", "create"]  # nothing was made on the spot; the ready one comes after the reply
+    assert _spare() == "new1" and _frizz_state() == {"current": None, "old": []}
+    call(client, "play", query="new song")  # now there is one
+    assert _steps(mock)[2:4] == ["add:new1", "play:new1"]
 
 
-def test_cut_off_housekeeping_heals_on_the_next_play(client, sp_env, mock):
+def test_cut_off_housekeeping_heals_on_a_later_play(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())
     _setup_play(mock)
+    _ready("sp1")
     _direct_play("spotify:track:t0")
-    _direct_play("spotify:track:t1")  # no spare was made, nothing removed
-    assert _spare() is None and _frizz_state() == {"current": "new2", "old": ["new1"]}
+    _direct_play("spotify:track:t1")  # the ready one is gone and nothing makes the next: this one comes from "uris"
+    assert _spare() is None and _frizz_state() == {"current": None, "old": ["sp1"]}
     mock.calls.clear()
-    call(client, "play", uri="spotify:track:t2")
-    assert _steps(mock) == ["create", "add:new3", "play:new3", "create", "delete:new1", "delete:new2"]
-    assert _spare() == "new4" and _frizz_state() == {"current": "new3", "old": []}
+    call(client, "play", uri="spotify:track:t2")  # still nothing ready, but the chores now run
+    assert _steps(mock) == ["play:uris", "create", "delete:sp1"]
+    assert _spare() == "new1" and _frizz_state() == {"current": None, "old": []}
 
 
 def test_two_quick_songs_never_share_the_ready_playlist(client, sp_env, mock):
     import asyncio
-    from ctx import make_ctx
     asyncio.run(put_tokens())
     _setup_play(mock)
-    asyncio.run(make_ctx().store.set(sp_mod.PLAY_SPARE, "ready"))
+    _ready("ready")
     _direct_play("spotify:track:t0")
-    _direct_play("spotify:track:t1")  # the ready one is taken: this one makes its own
-    assert _steps(mock) == ["add:ready", "play:ready", "create", "add:new1", "play:new1"]
+    _direct_play("spotify:track:t1")  # the ready one is taken: this one plays without a playlist
+    assert _steps(mock) == ["add:ready", "play:ready", "play:uris"]
 
 
 def test_cold_store_removes_leftovers_but_not_the_ones_in_use(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())
     users = {"id": "u1", "name": "Frizz", "uri": "spotify:playlist:u1", "description": "my own"}
-    _setup_play(mock, [_mine("a"), users, _mine("b"), _mine("new1"), _mine("new2")])  # new1, new2: what this play will make
+    _setup_play(mock, [_mine("a"), users, _mine("b"), _mine("new1")])  # new1: the ready one this play will make
     call(client, "play", uri="spotify:track:t1")
-    assert [x for x in _steps(mock) if x.startswith("delete")] == ["delete:a", "delete:b"]
+    assert _deletes(mock) == ["delete:a", "delete:b"]  # not the user's own "Frizz", not the ready one
     assert call(client, "list_my_playlists")["result"]["playlists"] == ["Frizz"]  # theirs is the only one listed
 
 
@@ -248,12 +282,22 @@ def test_earlier_formats_of_the_saved_state_are_cleaned_up(client, sp_env, mock)
     _setup_play(mock)
     asyncio.run(store.set(sp_mod.PLAY_KEY, {"ids": ["a", "b"], "last": 1}))  # two playlists taking turns
     call(client, "play", uri="spotify:track:t1")
-    assert [x for x in _steps(mock) if x.startswith("delete")] == ["delete:a", "delete:b"]
+    assert _deletes(mock) == ["delete:a", "delete:b"]
     mock.calls.clear()
     asyncio.run(store.set(sp_mod.PLAY_KEY, {"current": "c", "old": ["d"]}))  # a new playlist for every song
     call(client, "play", uri="spotify:track:t2")
-    assert [x for x in _steps(mock) if x.startswith("delete")] == ["delete:d", "delete:c"]
+    assert _deletes(mock) == ["delete:d", "delete:c"]
     assert not mock.hits("GET", "/v1/me/playlists")  # remembered, so no library listing
+
+
+def test_spare_in_the_old_format_still_works(client, sp_env, mock):
+    import asyncio
+    from ctx import make_ctx
+    asyncio.run(put_tokens())
+    _setup_play(mock)
+    asyncio.run(make_ctx().store.set(sp_mod.PLAY_SPARE, "plain-id"))  # before the creation time was kept
+    call(client, "play", uri="spotify:track:t1")
+    assert _steps(mock)[:2] == ["add:plain-id", "play:plain-id"]
 
 
 def test_playlist_that_cannot_be_removed_is_retried_later(client, sp_env, mock):
@@ -262,25 +306,27 @@ def test_playlist_that_cannot_be_removed_is_retried_later(client, sp_env, mock):
     mock.add("DELETE", "/v1/me/library", {"error": {"message": "no"}}, 403)
     mock.add("DELETE", "/followers", {"error": {"message": "gone"}}, 403)
     _setup_play(mock)
+    _ready("sp1")
     call(client, "play", uri="spotify:track:t1")
     assert call(client, "play", uri="spotify:track:t2")["result"]["playing"]  # a failed removal never fails the play
-    assert _frizz_state() == {"current": "new2", "old": ["new1"]}
+    assert _frizz_state() == {"current": "new1", "old": ["sp1"]}
     mock.routes[:] = [r for r in mock.routes if r[1] not in ("/v1/me/library", "/followers")]
     mock.add("DELETE", "/v1/me/library", None)
     call(client, "play", uri="spotify:track:t3")
-    assert [x for x in _steps(mock) if x.startswith("delete")][-2:] == ["delete:new1", "delete:new2"]
-    assert _frizz_state() == {"current": "new3", "old": []}
+    assert _deletes(mock)[-2:] == ["delete:sp1", "delete:new1"]
+    assert _frizz_state() == {"current": "new2", "old": []}
 
 
 def test_older_unfollow_call_is_the_second_try(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())
     mock.add("DELETE", "/v1/me/library", {"error": {"message": "no"}}, 403)
-    mock.add("DELETE", "/playlists/new1/followers", None)
+    mock.add("DELETE", "/playlists/sp1/followers", None)
     _setup_play(mock)
+    _ready("sp1")
     call(client, "play", uri="spotify:track:t1")
     call(client, "play", uri="spotify:track:t2")
-    assert mock.hits("DELETE", "/playlists/new1/followers") and _frizz_state()["old"] == []
+    assert mock.hits("DELETE", "/playlists/sp1/followers") and _frizz_state()["old"] == []
 
 
 PUBLIC = {"x-forwarded-proto": "https", "host": "frizz.example.com"}  # as seen behind Vercel
@@ -290,7 +336,7 @@ def _public_play(client, uri="spotify:track:t0"):
     return client.post("/api/tools/play", headers={**HEADERS, **PUBLIC}, json={"args": {"uri": uri}}).json()
 
 
-def _qstash(mock, status=200):
+def _qstash(mock, status=201):
     seen = []
     mock.add("POST", "qstash", lambda req: seen.append(req) or httpx.Response(status, json={"messageId": "m"}))
     return seen
@@ -301,43 +347,19 @@ def test_housekeeping_goes_to_qstash_and_runs_when_it_calls_back(client, sp_env,
     asyncio.run(put_tokens())
     monkeypatch.setenv("QSTASH_TOKEN", "qt")
     _setup_play(mock)
-    seen = _qstash(mock)
+    _ready("sp1")
+    seen = _qstash(mock)  # QStash answers 201 (Created)
     assert _public_play(client)["result"]["playing"]
     assert len(seen) == 1 and seen[0].headers["authorization"] == "Bearer qt" and seen[0].headers["upstash-retries"] == "2"
     url = str(seen[0].url)
     prefix = "https://qstash.upstash.io/v2/publish/https://frizz.example.com/api/spotify/housekeeping/"
     assert url.startswith(prefix)
-    assert _steps(mock) == ["create", "add:new1", "play:new1"]  # the hub itself did nothing after the song
+    assert _steps(mock) == ["add:sp1", "play:sp1"]  # the hub itself did nothing after the song
     key = url[len(prefix):]
     assert client.post(f"/api/spotify/housekeeping/{key}").json() == {"ok": True}  # QStash calling back
-    assert _steps(mock) == ["create", "add:new1", "play:new1", "create"] and _spare() == "new2"
+    assert _steps(mock) == ["add:sp1", "play:sp1", "create"] and _spare() == "new1"
     assert client.post(f"/api/spotify/housekeeping/{key}").json() == {"ok": True}  # a retry changes nothing
-    assert _steps(mock)[-1] == "create" and len(_steps(mock)) == 4
-
-
-def _qstash_health(client):
-    return client.get("/api/health", headers=HEADERS).json()["qstash"]
-
-
-def test_health_says_whether_qstash_is_set_up_and_what_happened(client, sp_env, mock, monkeypatch):
-    import asyncio
-    asyncio.run(put_tokens())
-    _setup_play(mock)
-    assert _qstash_health(client) == {"configured": False, "url": "https://qstash.upstash.io", "last": None}
-    monkeypatch.setenv("QSTASH_TOKEN", "qt")
-    assert _qstash_health(client)["configured"] is True
-    call(client, "play", uri="spotify:track:t0")  # a local-looking address
-    last = _qstash_health(client)["last"]
-    assert last["ok"] is False and "public https" in last["why"] and "testserver" in last["why"]
-    _qstash(mock, status=401)
-    _public_play(client, "spotify:track:t1")
-    last = _qstash_health(client)["last"]
-    assert last["ok"] is False and "HTTP 401" in last["why"]
-    mock.routes[:] = [r for r in mock.routes if r[1] != "qstash"]
-    _qstash(mock)
-    _public_play(client, "spotify:track:t2")
-    assert _qstash_health(client)["last"]["ok"] is True and _qstash_health(client)["last"]["why"] == "handed to QStash"
-    assert "qt" not in json.dumps(client.get("/api/health", headers=HEADERS).json())  # never the token
+    assert _steps(mock) == ["add:sp1", "play:sp1", "create"]
 
 
 def test_housekeeping_route_needs_the_one_time_key(client, sp_env, mock):
@@ -365,9 +387,21 @@ def test_refusing_qstash_means_the_hub_does_it_itself(client, sp_env, mock, monk
     asyncio.run(put_tokens())
     monkeypatch.setenv("QSTASH_TOKEN", "qt")
     _setup_play(mock)
+    _ready("sp1")
     _qstash(mock, status=401)
     assert _public_play(client)["result"]["playing"]
-    assert _steps(mock) == ["create", "add:new1", "play:new1", "create"]  # the spare, made in-process after the song
+    assert _steps(mock) == ["add:sp1", "play:sp1", "create"]  # the ready playlist, made in-process after the song
+
+
+def test_any_2xx_from_qstash_counts_as_taken(client, sp_env, mock, monkeypatch):
+    import asyncio
+    asyncio.run(put_tokens())
+    monkeypatch.setenv("QSTASH_TOKEN", "qt")
+    _setup_play(mock)
+    _ready("sp1")
+    _qstash(mock, status=200)
+    _public_play(client)
+    assert _steps(mock) == ["add:sp1", "play:sp1"]  # not also done in-process
 
 
 def test_qstash_is_not_used_without_a_public_https_address(client, sp_env, mock, monkeypatch):
@@ -375,9 +409,47 @@ def test_qstash_is_not_used_without_a_public_https_address(client, sp_env, mock,
     asyncio.run(put_tokens())
     monkeypatch.setenv("QSTASH_TOKEN", "qt")
     _setup_play(mock)
+    _ready("sp1")
     seen = _qstash(mock)
     call(client, "play", uri="spotify:track:t0")  # http://testserver, like a local run
-    assert not seen and _steps(mock) == ["create", "add:new1", "play:new1", "create"]
+    assert not seen and _steps(mock) == ["add:sp1", "play:sp1", "create"]
+
+
+def _qstash_health(client):
+    return client.get("/api/health", headers=HEADERS).json()["qstash"]
+
+
+def test_health_says_whether_qstash_is_set_up_and_what_happened(client, sp_env, mock, monkeypatch):
+    import asyncio
+    asyncio.run(put_tokens())
+    _setup_play(mock)
+    assert _qstash_health(client) == {"configured": False, "url": "https://qstash.upstash.io", "last": None, "play_last": None}
+    monkeypatch.setenv("QSTASH_TOKEN", "qt")
+    assert _qstash_health(client)["configured"] is True
+    call(client, "play", uri="spotify:track:t0")  # a local-looking address
+    last = _qstash_health(client)["last"]
+    assert last["ok"] is False and "public https" in last["why"] and "testserver" in last["why"]
+    _qstash(mock, status=401)
+    _public_play(client, "spotify:track:t1")
+    last = _qstash_health(client)["last"]
+    assert last["ok"] is False and "HTTP 401" in last["why"]
+    mock.routes[:] = [r for r in mock.routes if r[1] != "qstash"]
+    _qstash(mock)
+    _public_play(client, "spotify:track:t2")
+    assert _qstash_health(client)["last"]["ok"] is True and _qstash_health(client)["last"]["why"] == "handed to QStash"
+    assert "qt" not in json.dumps(client.get("/api/health", headers=HEADERS).json())  # never the token
+
+
+def test_health_says_how_the_last_song_started(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())
+    _setup_play(mock)
+    _ready("sp1", age=42)
+    call(client, "play", uri="spotify:track:t0")
+    last = _qstash_health(client)["play_last"]
+    assert last["how"] == "playlist" and last["check"] == "ok" and 41 <= last["spare_age"] <= 44
+    call(client, "play", uri="spotify:track:t1")  # the next ready playlist was only just made
+    assert _qstash_health(client)["play_last"]["spare_age"] < 5
 
 
 def _play_with_player_states(mock, states):
@@ -390,69 +462,81 @@ def _play_with_player_states(mock, states):
         "album": {"uri": "spotify:album:al", "images": []}}]}})
     made = mock_play_lists(mock)
     mock.add("PUT", "/v1/me/player/play", None)
+    _ready("sp1")
     return made
 
 
-def _now(uri, context=None):
-    return {"is_playing": True, "item": {"type": "track", "name": "x", "uri": uri}, "context": {"uri": context} if context else None}
+def _plays(mock):
+    return [x for x in _steps(mock) if x.startswith("play")]
 
 
 def test_wrong_song_from_an_outdated_playlist_is_replaced(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())
-    _play_with_player_states(mock, [_now("spotify:track:old", "spotify:playlist:new1")])
+    _play_with_player_states(mock, [_now("spotify:track:old", "spotify:playlist:sp1")])
     assert call(client, "play", query="new song")["result"]["playing"] == "New Song"
-    assert [x for x in _steps(mock) if x.startswith("play")] == ["play:new1", "play:al"]
+    assert _plays(mock) == ["play:sp1", "play:al"]
     st = _frizz_state()  # not playing from it after all: it goes
-    assert st["current"] is None and ("delete:new1" in _steps(mock) or "new1" in st["old"])
+    assert st["current"] is None and ("delete:sp1" in _steps(mock) or "sp1" in st["old"])
+    assert _qstash_health(client)["play_last"]["check"] == "wrong"
 
 
 def test_nothing_loaded_when_the_time_is_up_counts_as_wrong(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())  # the player has our playlist (it was cached empty) but never plays the song
-    _play_with_player_states(mock, [{"context": {"uri": "spotify:playlist:new1"}}])
+    _play_with_player_states(mock, [{"context": {"uri": "spotify:playlist:sp1"}}])
     call(client, "play", query="new song")
-    assert [x for x in _steps(mock) if x.startswith("play")] == ["play:new1", "play:al"]
+    assert _plays(mock) == ["play:sp1", "play:al"]
+
+
+def test_player_with_no_state_at_all_gets_the_song_from_its_album(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())  # it could not load the playlist and gave up: nothing is playing, no device state
+    _play_with_player_states(mock, [{}])
+    call(client, "play", query="new song")
+    assert _plays(mock) == ["play:sp1", "play:al"]
+    assert _qstash_health(client)["play_last"]["check"] == "nothing"
 
 
 def test_right_song_is_left_alone(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())
-    _play_with_player_states(mock, [_now("spotify:track:new", "spotify:playlist:new1")])
+    _play_with_player_states(mock, [_now("spotify:track:new", "spotify:playlist:sp1")])
     call(client, "play", query="new song")
-    assert [x for x in _steps(mock) if x.startswith("play")] == ["play:new1"]
+    assert _plays(mock) == ["play:sp1"]
 
 
 def test_same_song_under_another_id_is_the_right_one(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())  # market relinking: the player reports the other id and says where it came from
-    relinked = _now("spotify:track:other", "spotify:playlist:new1")
+    relinked = _now("spotify:track:other", "spotify:playlist:sp1")
     relinked["item"]["linked_from"] = {"uri": "spotify:track:new"}
     _play_with_player_states(mock, [relinked])
     call(client, "play", query="new song")
-    assert [x for x in _steps(mock) if x.startswith("play")] == ["play:new1"]
+    assert _plays(mock) == ["play:sp1"]
 
 
-def test_player_still_catching_up_is_not_a_failure(client, sp_env, mock):
+def test_player_still_on_the_previous_song_is_not_a_failure(client, sp_env, mock):
     import asyncio
-    asyncio.run(put_tokens())
-    # still on the previous context, then nothing yet: wait, do not replay
-    _play_with_player_states(mock, [_now("spotify:track:before", "spotify:album:zz"), {"context": None}])
+    asyncio.run(put_tokens())  # slow to switch: still the previous context. Wait, do not replay
+    _play_with_player_states(mock, [_now("spotify:track:before", "spotify:album:zz")])
     call(client, "play", query="new song")
-    assert [x for x in _steps(mock) if x.startswith("play")] == ["play:new1"]
+    assert _plays(mock) == ["play:sp1"]
+    assert _qstash_health(client)["play_last"]["check"] == "lag"
 
 
 def test_a_newer_request_is_never_overridden_by_the_check(client, sp_env, mock):
     import asyncio
     from ctx import make_ctx
     asyncio.run(put_tokens())
-    _play_with_player_states(mock, [_now("spotify:track:old", "spotify:playlist:new1")])
+    _play_with_player_states(mock, [_now("spotify:track:old", "spotify:playlist:sp1")])
     ctx = make_ctx()
     asyncio.run(ctx.store.set(sp_mod.PLAY_KEY, {"current": "new2", "old": []}))  # song B was asked for since
     sp = sp_mod.Spotify(ctx)
-    assert asyncio.run(sp_mod.check_started(sp, "spotify:playlist:new1", "spotify:track:new", "new1")) is False
-    asyncio.run(ctx.store.set(sp_mod.PLAY_KEY, {"current": "new1", "old": []}))
-    assert asyncio.run(sp_mod.check_started(sp, "spotify:playlist:new1", "spotify:track:new", "new1")) is True
+    check = lambda: asyncio.run(sp_mod.check_started(sp, "spotify:playlist:sp1", "spotify:track:new", "sp1"))
+    assert check() == "newer"
+    asyncio.run(ctx.store.set(sp_mod.PLAY_KEY, {"current": "sp1", "old": []}))
+    assert check() == "wrong"
 
 
 def test_song_falls_back_to_its_album(client, sp_env, mock):

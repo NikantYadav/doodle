@@ -86,8 +86,9 @@ Playing a single song: a bare track stops when it ends, so the hub plays it from
 reply is sent (with `QSTASH_TOKEN` set: Upstash QStash calls `POST /api/spotify/housekeeping/<one-time key>` back and retries it;
 otherwise a FastAPI background task, see `Ctx.later`, which a serverless platform may cut off) the hub creates the next empty playlist and removes the previous song's
 one (`DELETE /me/library`). A new playlist for every song, because Spotify keeps the Autoplay list it made for a playlist and a
-player can hold an outdated copy of one. If the background part is cut off, the next play creates its playlist itself and clears
-what was left. Also after the reply: if the player has the playlist but not the song, the song is played from its album instead
+player can hold an outdated copy of one. A playlist is never created while a song is waiting, because a playlist made just now can't be loaded by the player and plays
+nothing: with none ready, the song plays from its album (the album, then Autoplay) and the next ready one is made after the reply. If the
+background part is cut off, the next play still works and clears what was left. Also after the reply: if the player has the playlist but not the song, the song is played from its album instead
 (the album, then Autoplay), with a warning in the log. Spotify's Autoplay setting must be on and repeat off. Recommended and
 queued sets do not do this yet.
 

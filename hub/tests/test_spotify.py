@@ -34,6 +34,7 @@ def sp_env(monkeypatch):
     monkeypatch.setenv("SPOTIFY_CLIENT_SECRET", "sec")
     monkeypatch.setenv("GEMINI_API_KEY", "g")
     monkeypatch.setattr(sp_mod, "DEVICE_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(sp_mod, "VERIFY_SECONDS", 0)
 
 
 async def put_tokens(expires_in=3600, access="AT"):
@@ -120,7 +121,8 @@ def mock_play_lists(mock, existing=()):
 
     mock.add("GET", "/v1/me/playlists", {"items": list(existing), "next": None})
     mock.add("POST", "/v1/me/playlists", create)
-    mock.add("PUT", "/items", {"snapshot_id": "s"})
+    mock.add("POST", "/items", {"snapshot_id": "s"})
+    mock.add("DELETE", "/v1/me/library", None)
     mock.add("GET", "/v1/me/player", {"context": None})  # add device routes first: this also matches them
     return made
 
@@ -133,40 +135,144 @@ def _played(mock):
     return [json.loads(c[2]).get("context_uri") for c in mock.hits("PUT", "/me/player/play")]
 
 
-def test_single_songs_take_turns_on_two_playlists(client, sp_env, mock):
+def _removed(mock):
+    return [u for c in mock.hits("DELETE", "/me/library") for u in parse_qs(urlparse(c[1]).query)["uris"][0].split(",")]
+
+
+def _frizz_state(client):
+    import asyncio
+    from ctx import make_ctx
+    return asyncio.run(make_ctx().store.get(sp_mod.PLAY_KEY))
+
+
+def test_every_song_gets_a_new_playlist_and_the_old_one_goes(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())
     mock.add("GET", "/v1/me/player/devices", {"devices": [DEVICES["devices"][0]]})
     made = mock_play_lists(mock)
     mock.add("PUT", "/v1/me/player/play", None)
-    for i in range(3):
-        call(client, "play", uri=f"spotify:track:t{i}")
-    assert [m["public"] for m in made] == [False, False]  # created once
-    assert _played(mock) == ["spotify:playlist:new1", "spotify:playlist:new2", "spotify:playlist:new1"]
-    assert json.loads(mock.hits("PUT", "/playlists/new2/items")[0][2]) == {"uris": ["spotify:track:t1"]}
+    call(client, "play", uri="spotify:track:t0")
+    assert [m["public"] for m in made] == [False] and made[0]["name"] == "Frizz" and made[0]["description"].startswith("Frizz plays")
+    assert json.loads(mock.hits("POST", "/playlists/new1/items")[0][2]) == {"uris": ["spotify:track:t0"]}
+    assert _played(mock) == ["spotify:playlist:new1"] and _removed(mock) == []
+    call(client, "play", uri="spotify:track:t1")
+    call(client, "play", uri="spotify:track:t2")
+    assert _played(mock) == ["spotify:playlist:new1", "spotify:playlist:new2", "spotify:playlist:new3"]
+    assert _removed(mock) == ["spotify:playlist:new1", "spotify:playlist:new2"]  # each one once the next one plays
+    assert _frizz_state(client) == {"current": "new3", "old": []}
 
 
-def test_own_playlists_are_reused_and_hidden(client, sp_env, mock):
+def test_first_play_removes_the_playlists_it_finds(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())
     mock.add("GET", "/v1/me/player/devices", {"devices": [DEVICES["devices"][0]]})
     users = {"id": "u1", "name": "Frizz", "uri": "spotify:playlist:u1", "description": "my own"}
-    made = mock_play_lists(mock, [_mine("a"), users, _mine("b")])
+    mock_play_lists(mock, [_mine("a"), users, _mine("b")])
     mock.add("PUT", "/v1/me/player/play", None)
     call(client, "play", uri="spotify:track:t1")
-    assert not made and _played(mock) == ["spotify:playlist:a"]
-    assert call(client, "list_my_playlists")["result"]["playlists"] == ["Frizz"]  # only the user's one
+    assert sorted(_removed(mock)) == ["spotify:playlist:a", "spotify:playlist:b"]  # not the user's own "Frizz"
+    assert call(client, "list_my_playlists")["result"]["playlists"] == ["Frizz"]  # and theirs is the only one listed
 
 
-def test_playlist_on_the_player_is_not_reused(client, sp_env, mock):
+def test_playlists_of_the_two_playlist_version_are_cleaned_up(client, sp_env, mock):
+    import asyncio
+    from ctx import make_ctx
+    asyncio.run(put_tokens())
+    asyncio.run(make_ctx().store.set(sp_mod.PLAY_KEY, {"ids": ["a", "b"], "last": 1}))
+    mock.add("GET", "/v1/me/player/devices", {"devices": [DEVICES["devices"][0]]})
+    mock_play_lists(mock)
+    mock.add("PUT", "/v1/me/player/play", None)
+    call(client, "play", uri="spotify:track:t1")
+    assert _removed(mock) == ["spotify:playlist:a", "spotify:playlist:b"]
+    assert not mock.hits("GET", "/v1/me/playlists")  # remembered, so no library listing
+
+
+def test_playlist_that_cannot_be_removed_is_retried_later(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())
     mock.add("GET", "/v1/me/player/devices", {"devices": [DEVICES["devices"][0]]})
-    mock.add("GET", "additional_types", {"context": {"uri": "spotify:playlist:a"}})
-    mock_play_lists(mock, [_mine("a"), _mine("b")])
+    mock.add("DELETE", "/v1/me/library", {"error": {"message": "no"}}, 403)
+    mock.add("DELETE", "/followers", {"error": {"message": "gone"}}, 403)
+    mock_play_lists(mock)
     mock.add("PUT", "/v1/me/player/play", None)
-    call(client, "play", uri="spotify:track:t1")  # nothing remembered, "a" would be next
-    assert _played(mock) == ["spotify:playlist:b"]
+    call(client, "play", uri="spotify:track:t1")
+    assert call(client, "play", uri="spotify:track:t2")["result"]["playing"]  # a failed removal never fails the play
+    assert _frizz_state(client) == {"current": "new2", "old": ["new1"]}
+    mock.routes[:] = [r for r in mock.routes if r[1] != "/v1/me/library" and r[1] != "/followers"]
+    mock.add("DELETE", "/v1/me/library", None)
+    call(client, "play", uri="spotify:track:t3")
+    assert _removed(mock)[-2:] == ["spotify:playlist:new1", "spotify:playlist:new2"]
+    assert _frizz_state(client) == {"current": "new3", "old": []}
+
+
+def test_older_unfollow_call_is_the_second_try(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())
+    mock.add("GET", "/v1/me/player/devices", {"devices": [DEVICES["devices"][0]]})
+    mock.add("DELETE", "/v1/me/library", {"error": {"message": "no"}}, 403)
+    mock.add("DELETE", "/playlists/new1/followers", None)
+    mock_play_lists(mock)
+    mock.add("PUT", "/v1/me/player/play", None)
+    call(client, "play", uri="spotify:track:t1")
+    call(client, "play", uri="spotify:track:t2")
+    assert mock.hits("DELETE", "/playlists/new1/followers") and _frizz_state(client)["old"] == []
+
+
+def _play_with_player_states(mock, states):
+    """Playback state as the player reports it, one entry per request (the last one repeats)."""
+    left = list(states)
+    mock.add("GET", "/v1/me/player/devices", {"devices": [DEVICES["devices"][0]]})
+    mock.add("GET", "/v1/me/player", lambda req: left.pop(0) if len(left) > 1 else left[0])
+    mock.add("GET", "/v1/search", {"tracks": {"items": [{
+        "type": "track", "name": "New Song", "uri": "spotify:track:new", "artists": [{"name": "A"}],
+        "album": {"uri": "spotify:album:al", "images": []}}]}})
+    made = mock_play_lists(mock, [_mine("a"), _mine("b")])
+    mock.add("PUT", "/v1/me/player/play", None)
+    return made
+
+
+def _now(uri, context):
+    return {"is_playing": True, "item": {"type": "track", "name": "x", "uri": uri}, "context": {"uri": context}}
+
+
+def test_wrong_song_from_an_outdated_playlist_is_replaced(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())
+    _play_with_player_states(mock, [{"context": None}, _now("spotify:track:old", "spotify:playlist:new1")])
+    assert call(client, "play", query="new song")["result"]["playing"] == "New Song"
+    assert [json.loads(c[2]) for c in mock.hits("PUT", "/me/player/play")] == [
+        {"context_uri": "spotify:playlist:new1", "offset": {"uri": "spotify:track:new"}},
+        {"context_uri": "spotify:album:al", "offset": {"uri": "spotify:track:new"}}]
+    # not playing from it after all: the playlist is removed as well
+    assert sorted(_removed(mock)) == ["spotify:playlist:a", "spotify:playlist:b", "spotify:playlist:new1"]
+    assert _frizz_state(client) == {"current": None, "old": []}
+
+
+def test_right_song_is_left_alone(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())
+    _play_with_player_states(mock, [{"context": None}, _now("spotify:track:new", "spotify:playlist:new1")])
+    call(client, "play", query="new song")
+    assert len(mock.hits("PUT", "/me/player/play")) == 1
+
+
+def test_same_song_under_another_id_is_the_right_one(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())  # market relinking: the player reports the other id and says where it came from
+    relinked = _now("spotify:track:other", "spotify:playlist:new1")
+    relinked["item"]["linked_from"] = {"uri": "spotify:track:new"}
+    _play_with_player_states(mock, [{"context": None}, relinked])
+    call(client, "play", query="new song")
+    assert len(mock.hits("PUT", "/me/player/play")) == 1
+
+
+def test_player_still_catching_up_is_not_a_failure(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())
+    # still on the previous context, then nothing yet: wait, do not replay
+    _play_with_player_states(mock, [{"context": None}, _now("spotify:track:before", "spotify:album:zz"), {"context": None}])
+    call(client, "play", query="new song")
+    assert len(mock.hits("PUT", "/me/player/play")) == 1
 
 
 def test_song_falls_back_to_its_album(client, sp_env, mock):

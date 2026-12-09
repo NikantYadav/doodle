@@ -81,9 +81,12 @@ results), and then queues / plays / saves a playlist. It ignores listening histo
 remembers the last 150 suggestions (30 days) so they come back only rarely (about 1 pick in 10 at most, never one of the
 latest 30 unless there are too few new songs). Library calls use `/me/library`, playlist calls use `/playlists/{id}/items`.
 
-Playing a single song: a bare track stops when it ends, so the hub plays it from one of two private playlists named `Frizz`
-(created on first use, hidden from the playlist tools, taking turns because Spotify keeps the Autoplay list it made for a
-playlist). Spotify's Autoplay setting must be on and repeat off. Recommended and queued sets do not do this yet.
+Playing a single song: a bare track stops when it ends, so the hub plays it from a NEW one-song private playlist named `Frizz`
+(hidden from the playlist tools), then removes the previous one (`DELETE /me/library`; a removal that fails is retried on the
+next play). A new playlist each time, because Spotify keeps the Autoplay list it made for a playlist and a player can hold an
+outdated copy of one. After starting, the hub checks that the song asked for is the one playing and if not plays it from its
+album instead (the album, then Autoplay), logging a warning. Spotify's Autoplay setting must be on and repeat off. Recommended
+and queued sets do not do this yet.
 
 ## Gemini notes
 

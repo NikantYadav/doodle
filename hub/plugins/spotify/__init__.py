@@ -8,14 +8,16 @@ Notes on the Spotify Web API as of the Feb 2026 changes (verified from the chang
     `recommend` runs a web search (Tavily), asks Gemini for suggestions, then resolves them via /search.
     It deliberately ignores listening history, and remembers what it suggested so that repeats stay rare.
   * A song started on its own (`uris`) stops when it ends. Autoplay only follows when a context runs out, so a single song
-    is played from a one-song private playlist. Spotify keeps the Autoplay list it made for a playlist, so two playlists
-    take turns (seen on the Android app: reusing one back to back repeats the old list).
+    is played from a NEW one-song private playlist each time, and the previous one is removed afterwards. (Reusing a playlist
+    repeats the Autoplay list Spotify made for it, and a player holding an outdated copy of it can start its old song first.)
+  * Library removal is DELETE /me/library?uris=spotify:playlist:<id>; it replaced DELETE /playlists/{id}/followers.
   * Development-mode apps need the app OWNER to have Premium, and <=5 allow-listed users.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import random
 import re
 import secrets
@@ -45,7 +47,9 @@ REPEAT_GAP = 30  # the newest suggestions never come back by chance
 WEB_CHARS = 4000
 _NEW_MUSIC = re.compile(r"\b(new|newest|latest|recent|trending|today|this (?:week|month|year))\b", re.I)
 DEVICE_SETTLE_SECONDS = 0.7  # tests set this to 0
-PLAY_KEY = "spotify:play_ctx"  # {"ids": [two playlist ids], "last": index used last}
+VERIFY_POLLS = 4
+VERIFY_SECONDS = 0.7  # between checks that the right song started; tests set this to 0
+PLAY_KEY = "spotify:play_ctx"  # {"current": newest Frizz playlist, "old": ids still to remove}; once {"ids": [..], "last": n}
 PLAY_NAME = "Frizz"
 PLAY_MARK = "Frizz plays"  # start of the description: how the hub knows its own playlists
 PLAY_DESC = f"{PLAY_MARK} a requested song from here so Spotify Autoplay can carry on after it. Safe to delete."
@@ -65,6 +69,9 @@ SCOPES = " ".join(
         "user-read-recently-played",
     ]
 )
+
+
+log = logging.getLogger("frizz")
 
 
 class SpotifyError(Exception):
@@ -338,46 +345,77 @@ def _key(title: str, artist: str) -> str:
 
 
 # ============================================================================ play one song
-async def play_slots(sp: Spotify) -> dict:
-    """The two playlists that take turns: remembered, else found in the library, else created."""
-    saved = await sp.ctx.store.get(PLAY_KEY)
-    if saved:
-        return saved
-    ids = [p["id"] for p in await sp.all_playlists(max_pages=20) if is_play_list(p)][:2]
-    while len(ids) < 2:
-        made = await sp.req("POST", "/me/playlists", json={"name": PLAY_NAME, "public": False, "description": PLAY_DESC})
-        ids.append(made["id"])
-    slots = {"ids": ids, "last": 1}
-    await sp.ctx.store.set(PLAY_KEY, slots)
-    return slots
+async def remove_playlists(sp: Spotify, ids: list[str]) -> list[str]:
+    """Take playlists out of the user's library; returns the ones that could not be removed (tried again next time)."""
+    left = []
+    for pid in ids:
+        try:
+            await sp.req("DELETE", "/me/library", params={"uris": f"spotify:playlist:{pid}"})
+        except SpotifyError:
+            try:
+                await sp.req("DELETE", f"/playlists/{pid}/followers")  # the older call, may still work
+            except SpotifyError as e:
+                log.warning("spotify: could not remove playlist %s: %s", pid, e)
+                left.append(pid)
+    return left
+
+
+async def wrong_song_playing(sp: Spotify, context_uri: str, uri: str) -> bool:
+    """True when the player loaded our playlist but plays another song from it (an outdated copy of the playlist: the song
+    asked for is not in it, so it starts at the first track, the previous song). Anything else is the player still catching up."""
+    for _ in range(VERIFY_POLLS):
+        await asyncio.sleep(VERIFY_SECONDS)
+        try:
+            cur = await sp.current() or {}
+        except SpotifyError:
+            return False
+        item = cur.get("item") or {}
+        if uri in (item.get("uri"), (item.get("linked_from") or {}).get("uri")):
+            return False
+        if item and (cur.get("context") or {}).get("uri") == context_uri:
+            return True
+    return False
 
 
 async def play_song(sp: Spotify, device_id: str, uri: str, album_uri: Optional[str] = None) -> None:
-    """Start one song so that music carries on after it."""
+    """Start one song so that music carries on after it: from a new one-song playlist, the previous one is removed."""
     async def start(body):
         await sp.req("PUT", "/me/player/play", params={"device_id": device_id}, json=body)
 
+    async def in_album():  # the rest of the album, then Autoplay
+        if album_uri:
+            try:
+                await start({"context_uri": album_uri, "offset": {"uri": uri}})
+                return
+            except SpotifyError:
+                pass
+        await start({"uris": [uri]})
+
+    saved = await sp.ctx.store.get(PLAY_KEY)
+    pid, playing = None, False
     try:
-        slots = await play_slots(sp)
-        turn = 1 - slots["last"]
-        # never the one on the player now, whatever we remember: its old Autoplay list would follow
-        here = (((await sp.current()) or {}).get("context") or {}).get("uri") or ""
-        if here.endswith(":" + slots["ids"][turn]):
-            turn = 1 - turn
-        pid = slots["ids"][turn]
-        await sp.req("PUT", f"/playlists/{pid}/items", json={"uris": [uri]})
-        await start({"context_uri": f"spotify:playlist:{pid}", "offset": {"uri": uri}})
-        await sp.ctx.store.set(PLAY_KEY, {**slots, "last": turn})
-        return
+        pid = (await sp.req("POST", "/me/playlists", json={"name": PLAY_NAME, "public": False, "description": PLAY_DESC}))["id"]
+        await sp.req("POST", f"/playlists/{pid}/items", json={"uris": [uri]})
+        context = f"spotify:playlist:{pid}"
+        await start({"context_uri": context, "offset": {"uri": uri}})
+        playing = True
     except SpotifyError:
-        await sp.ctx.store.delete(PLAY_KEY)  # look the playlists up again next time
-    if album_uri:  # second best: the rest of the album, then Autoplay
-        try:
-            await start({"context_uri": album_uri, "offset": {"uri": uri}})
-            return
-        except SpotifyError:
-            pass
-    await start({"uris": [uri]})
+        await in_album()
+    if playing and await wrong_song_playing(sp, context, uri):
+        log.warning("spotify: the playlist started the wrong song, playing it from its album instead")
+        await in_album()  # an album context cannot be cut short by the playlist catching up later
+        playing = False
+    # earlier Frizz playlists (and this one when it did not end up playing) go; best effort, never fails the play
+    try:
+        if saved is None:  # nothing remembered (new store): find them by their description
+            earlier = [p["id"] for p in await sp.all_playlists(max_pages=4) if is_play_list(p) and p["id"] != pid]
+        else:
+            earlier = [*saved.get("old", []), *saved.get("ids", []), *([saved["current"]] if saved.get("current") else [])]
+        gone = [*earlier, *([pid] if pid and not playing else [])]
+        left = await remove_playlists(sp, list(dict.fromkeys(gone)))
+        await sp.ctx.store.set(PLAY_KEY, {"current": pid if playing else None, "old": left[-20:]})
+    except SpotifyError as e:
+        log.warning("spotify: cleaning up Frizz playlists failed: %s", e)
 
 
 # ============================================================================ recommend

@@ -8,8 +8,10 @@ Notes on the Spotify Web API as of the Feb 2026 changes (verified from the chang
     `recommend` runs a web search (Tavily), asks Gemini for suggestions, then resolves them via /search.
     It deliberately ignores listening history, and remembers what it suggested so that repeats stay rare.
   * A song started on its own (`uris`) stops when it ends. Autoplay only follows when a context runs out, so a single song
-    is played from a NEW one-song private playlist each time, and the previous one is removed afterwards. (Reusing a playlist
-    repeats the Autoplay list Spotify made for it, and a player holding an outdated copy of it can start its old song first.)
+    is played from a NEW one-song private playlist each time. An empty one is always kept ready (so playing costs no extra
+    call), and after the reply, in the background, the next empty one is created and the previous song's one is removed.
+    (Reusing a playlist repeats the Autoplay list Spotify made for it, and a player holding an outdated copy of it can start
+    its old song first.)
   * Library removal is DELETE /me/library?uris=spotify:playlist:<id>; it replaced DELETE /playlists/{id}/followers.
   * Development-mode apps need the app OWNER to have Premium, and <=5 allow-listed users.
 """
@@ -26,7 +28,7 @@ import urllib.parse
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 import config
 import fuzzy
@@ -47,9 +49,11 @@ REPEAT_GAP = 30  # the newest suggestions never come back by chance
 WEB_CHARS = 4000
 _NEW_MUSIC = re.compile(r"\b(new|newest|latest|recent|trending|today|this (?:week|month|year))\b", re.I)
 DEVICE_SETTLE_SECONDS = 0.7  # tests set this to 0
-VERIFY_POLLS = 4
+VERIFY_POLLS = 6
 VERIFY_SECONDS = 0.7  # between checks that the right song started; tests set this to 0
-PLAY_KEY = "spotify:play_ctx"  # {"current": newest Frizz playlist, "old": ids still to remove}; once {"ids": [..], "last": n}
+PLAY_KEY = "spotify:play_ctx"  # {"current": playing Frizz playlist, "old": ids to remove}; once {"ids": [..], "last": n}
+PLAY_SPARE = "spotify:play_spare"  # id of the empty Frizz playlist waiting for the next song
+QSTASH_URL = "https://qstash.upstash.io"  # the region of the token decides: QSTASH_URL in the environment overrides this
 PLAY_NAME = "Frizz"
 PLAY_MARK = "Frizz plays"  # start of the description: how the hub knows its own playlists
 PLAY_DESC = f"{PLAY_MARK} a requested song from here so Spotify Autoplay can carry on after it. Safe to delete."
@@ -360,9 +364,16 @@ async def remove_playlists(sp: Spotify, ids: list[str]) -> list[str]:
     return left
 
 
-async def wrong_song_playing(sp: Spotify, context_uri: str, uri: str) -> bool:
-    """True when the player loaded our playlist but plays another song from it (an outdated copy of the playlist: the song
-    asked for is not in it, so it starts at the first track, the previous song). Anything else is the player still catching up."""
+async def new_play_list(sp: Spotify) -> str:
+    made = await sp.req("POST", "/me/playlists", json={"name": PLAY_NAME, "public": False, "description": PLAY_DESC})
+    return made["id"]
+
+
+async def check_started(sp: Spotify, context: str, uri: str, pid: str) -> bool:
+    """True when the player has our playlist loaded but is not playing the song asked for (an outdated copy of the playlist:
+    the song is not in it, so it starts at the first track, or nothing). Not when something newer was asked since, or when the
+    player is merely still on whatever played before."""
+    ours = False
     for _ in range(VERIFY_POLLS):
         await asyncio.sleep(VERIFY_SECONDS)
         try:
@@ -372,50 +383,152 @@ async def wrong_song_playing(sp: Spotify, context_uri: str, uri: str) -> bool:
         item = cur.get("item") or {}
         if uri in (item.get("uri"), (item.get("linked_from") or {}).get("uri")):
             return False
-        if item and (cur.get("context") or {}).get("uri") == context_uri:
-            return True
-    return False
+        ours = (cur.get("context") or {}).get("uri") == context
+        if item and ours:
+            break
+    if not ours:
+        return False
+    return ((await sp.ctx.store.get(PLAY_KEY)) or {}).get("current") == pid
 
 
-async def play_song(sp: Spotify, device_id: str, uri: str, album_uri: Optional[str] = None) -> None:
-    """Start one song so that music carries on after it: from a new one-song playlist, the previous one is removed."""
+async def refill_spare(sp: Spotify) -> None:
+    store = sp.ctx.store
+    if await store.get(PLAY_SPARE):
+        return
+    pid = await new_play_list(sp)
+    if await store.get(PLAY_SPARE):  # another play or step got there first while this one was being created
+        await remove_playlists(sp, [pid])
+        return
+    await store.set(PLAY_SPARE, pid)
+
+
+async def tidy_play_lists(sp: Spotify, cold: bool) -> None:
+    """Remove the playlists of songs already played. With a new (empty) store nothing is remembered, so look for leftovers."""
+    store = sp.ctx.store
+    st = await store.get(PLAY_KEY) or {}
+    todo = [*(st.get("old") or []), *(st.get("ids") or [])]
+    if cold:
+        keep = {st.get("current"), await store.get(PLAY_SPARE)}
+        todo += [p["id"] for p in await sp.all_playlists(max_pages=4) if is_play_list(p) and p["id"] not in keep]
+    todo = list(dict.fromkeys(todo))
+    if not todo:
+        return
+    left = await remove_playlists(sp, todo)
+    st = await store.get(PLAY_KEY) or {}  # may have changed meanwhile: only take away what was removed
+    st["old"] = [i for i in dict.fromkeys([*(st.get("old") or []), *left]) if i not in todo or i in left][-20:]
+    st.pop("ids", None)
+    await store.set(PLAY_KEY, st)
+
+
+async def quietly(step) -> None:
+    try:
+        await step
+    except Exception as e:  # noqa: BLE001  - optional work: log it, never raise
+        log.warning("spotify: background step failed: %s", e)
+
+
+async def play_in_album(sp: Spotify, device_id: str, uri: str, album_uri: Optional[str]) -> None:
+    """The rest of the album, then Autoplay."""
     async def start(body):
         await sp.req("PUT", "/me/player/play", params={"device_id": device_id}, json=body)
 
-    async def in_album():  # the rest of the album, then Autoplay
-        if album_uri:
-            try:
-                await start({"context_uri": album_uri, "offset": {"uri": uri}})
-                return
-            except SpotifyError:
-                pass
-        await start({"uris": [uri]})
+    if album_uri:
+        try:
+            await start({"context_uri": album_uri, "offset": {"uri": uri}})
+            return
+        except SpotifyError:
+            pass
+    await start({"uris": [uri]})
 
-    saved = await sp.ctx.store.get(PLAY_KEY)
-    pid, playing = None, False
+
+async def run_chores(sp: Spotify, job: dict) -> None:
+    """Everything that can wait until the song is playing. Safe to run twice (a retry): every step checks first."""
+    store, pid, uri = sp.ctx.store, job.get("pid"), job["uri"]
+
+    async def check():
+        context = f"spotify:playlist:{pid}"
+        if pid and await check_started(sp, context, uri, pid):
+            log.warning("spotify: the playlist did not start the song, playing it from its album instead")
+            await play_in_album(sp, job["device_id"], uri, job.get("album_uri"))  # the playlist catching up later cannot cut it short
+            now = await store.get(PLAY_KEY) or {}
+            if now.get("current") == pid:
+                await store.set(PLAY_KEY, {**now, "current": None, "old": [*(now.get("old") or []), pid][-20:]})
+            await tidy_play_lists(sp, False)
+
+    async def housekeeping():
+        await refill_spare(sp)
+        await tidy_play_lists(sp, bool(job.get("cold")))
+
+    for result in await asyncio.gather(check(), housekeeping(), return_exceptions=True):
+        if isinstance(result, BaseException):
+            raise result
+
+
+async def hand_off(sp: Spotify, job: dict) -> bool:
+    """Give run_chores to QStash: it calls the hub back as a request of its own and retries it if that fails. The callback address
+    carries a random one-time key (the job waits in the store under it), so nothing secret is sent. False = do not rely on it."""
+    token, base = config.env("QSTASH_TOKEN"), sp.ctx.base_url
+    if not token or not base.startswith("https://") or "localhost" in base or "127.0.0.1" in base:
+        return False  # QStash can only reach a public https address
     try:
-        pid = (await sp.req("POST", "/me/playlists", json={"name": PLAY_NAME, "public": False, "description": PLAY_DESC}))["id"]
+        key = secrets.token_urlsafe(24)
+        await sp.ctx.store.set(f"spotify:chore:{key}", job, ttl=900)
+        async with util.http_client() as c:
+            r = await c.post(
+                f"{(config.env('QSTASH_URL') or QSTASH_URL).rstrip('/')}/v2/publish/{base}/api/spotify/housekeeping/{key}",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Upstash-Retries": "2"},
+                content="{}", timeout=4.0)
+        if r.status_code == 200:
+            return True
+        log.warning("spotify: QStash refused the housekeeping (HTTP %s)", r.status_code)
+    except Exception as e:  # noqa: BLE001
+        log.warning("spotify: QStash could not be reached: %s", type(e).__name__)
+    return False
+
+
+@router.post("/housekeeping/{key}")
+async def housekeeping_route(key: str, request: Request):
+    """Called by QStash. The one-time key in the address is the only credential; it was made by hand_off and expires in 15 minutes."""
+    from ctx import make_ctx
+
+    if (bad := _unconfigured()) is not None:
+        return bad
+    ctx = make_ctx(_public_base(request))
+    job = await ctx.store.get(f"spotify:chore:{key}")
+    if not isinstance(job, dict):  # expired, or not made by this hub
+        return JSONResponse({"error": "unknown key"}, status_code=489, headers={"Upstash-NonRetryable-Error": "true"})
+    await run_chores(Spotify(ctx), job)  # an error here is a 500: QStash tries again
+    return {"ok": True}
+
+
+async def play_song(sp: Spotify, device_id: str, uri: str, album_uri: Optional[str] = None) -> None:
+    """Start one song so that music carries on after it: from the empty one-song playlist that was kept ready. Before the reply
+    only that playlist is filled and played. Creating the next empty one and removing the previous one happen afterwards."""
+    store = sp.ctx.store
+    pid, st = await asyncio.gather(store.take(PLAY_SPARE), store.get(PLAY_KEY))  # take: two quick plays never share a playlist
+    st, context, handoff = st or {}, None, None
+
+    def job(for_pid):
+        return {"device_id": device_id, "uri": uri, "album_uri": album_uri, "pid": for_pid, "cold": not st}
+
+    try:
+        pid = pid or await new_play_list(sp)  # nothing was ready (first time, or the background part was cut off)
+        handoff = asyncio.ensure_future(hand_off(sp, job(pid)))  # runs alongside adding and starting the song
         await sp.req("POST", f"/playlists/{pid}/items", json={"uris": [uri]})
         context = f"spotify:playlist:{pid}"
-        await start({"context_uri": context, "offset": {"uri": uri}})
-        playing = True
+        await sp.req("PUT", "/me/player/play", params={"device_id": device_id}, json={"context_uri": context, "offset": {"uri": uri}})
     except SpotifyError:
-        await in_album()
-    if playing and await wrong_song_playing(sp, context, uri):
-        log.warning("spotify: the playlist started the wrong song, playing it from its album instead")
-        await in_album()  # an album context cannot be cut short by the playlist catching up later
-        playing = False
-    # earlier Frizz playlists (and this one when it did not end up playing) go; best effort, never fails the play
-    try:
-        if saved is None:  # nothing remembered (new store): find them by their description
-            earlier = [p["id"] for p in await sp.all_playlists(max_pages=4) if is_play_list(p) and p["id"] != pid]
-        else:
-            earlier = [*saved.get("old", []), *saved.get("ids", []), *([saved["current"]] if saved.get("current") else [])]
-        gone = [*earlier, *([pid] if pid and not playing else [])]
-        left = await remove_playlists(sp, list(dict.fromkeys(gone)))
-        await sp.ctx.store.set(PLAY_KEY, {"current": pid if playing else None, "old": left[-20:]})
-    except SpotifyError as e:
-        log.warning("spotify: cleaning up Frizz playlists failed: %s", e)
+        context = None
+    before = [*(st.get("old") or []), *(st.get("ids") or []), *([st["current"]] if st.get("current") else [])]
+    old = list(dict.fromkeys([*before, *([pid] if pid and not context else [])]))
+    await store.set(PLAY_KEY, {"current": pid if context else None, "old": old[-20:]})
+    if not await (handoff or hand_off(sp, job(pid))):
+        async def in_process():  # an async function, not a lambda: the web layer only awaits those
+            await quietly(run_chores(sp, job(pid)))
+
+        sp.ctx.later(in_process)
+    if not context:
+        await play_in_album(sp, device_id, uri, album_uri)
 
 
 # ============================================================================ recommend

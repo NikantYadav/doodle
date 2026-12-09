@@ -15,7 +15,7 @@ import session as session_mod
 import store as store_mod
 from auth import require_key
 from ctx import make_ctx
-from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from registry import get_registry
@@ -207,7 +207,7 @@ def _normalize(out) -> dict:
 
 
 @app.post("/api/tools/{name}", dependencies=[Depends(require_key)])
-async def call_tool(name: str, request: Request, body: dict = Body(default={})):
+async def call_tool(name: str, request: Request, background: BackgroundTasks, body: dict = Body(default={})):
     reg = get_registry()
     if reg.is_device_tool(name):
         return {"error": f"'{name}' runs on the tablet, not the hub"}
@@ -222,10 +222,14 @@ async def call_tool(name: str, request: Request, body: dict = Body(default={})):
     args = body.get("args") if isinstance(body, dict) else None
     if not isinstance(args, dict):
         args = {}
+    ctx = make_ctx(base_url(request), guest=is_guest(request))
     try:
-        out = await plugin.call(name, args, make_ctx(base_url(request), guest=is_guest(request)))
+        out = await plugin.call(name, args, ctx)
     except Exception as e:  # noqa: BLE001  - surfaced to the model so it can tell the user
         return {"error": str(e) or type(e).__name__}
+    finally:
+        for fn in ctx.after:  # housekeeping the plugin asked for: runs after the reply, so the answer is not delayed
+            background.add_task(fn)
     if isinstance(out, dict) and out.get("error") and "result" not in out:
         return {"error": str(out["error"])}
     resp = _normalize(out)

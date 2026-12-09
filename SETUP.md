@@ -139,6 +139,26 @@ vercel
 
 **18.** Say: **"Hey Jarvis, play my liked songs"** or **"like this song"**.
 
+### Optional: make "play a song" tidy up reliably (free, QStash)
+When you ask for a song, Frizz plays it from a one-song playlist so Spotify carries on with similar music afterwards. The song
+starts first; creating the next empty playlist and removing the old one happen right after. Vercel may cut that part off. Nothing
+breaks if it does (the next song is just a little slower and clears the leftovers), but **Upstash QStash** makes it certain: it
+calls your hub back and retries. It is free (1,000 messages a day, about one per song).
+
+**Easiest, from Vercel** (you already have Upstash there):
+1. Vercel -> **Integrations / Marketplace** -> **Upstash QStash/Workflow** -> **Install**. Pick the **Free** plan.
+2. Choose your Frizz project to link it. The integration adds the settings for you.
+3. In **Settings -> Environment Variables** check that `QSTASH_TOKEN` and `QSTASH_URL` are there (those two are the only ones the hub
+   uses; ignore the Next.js and SDK steps on the integration page), then **redeploy**.
+
+**Or by hand:** sign in at https://console.upstash.com (free, no card) -> **QStash** tab -> **Quickstart**, copy `QSTASH_TOKEN` and
+`QSTASH_URL` (the token only works with the address of its region) and add both in Vercel as above, then redeploy.
+
+**Check it:** play a song, then in the Upstash console open **QStash -> Logs**. A message to `.../api/spotify/housekeeping/...`
+marked **delivered** means it works.
+
+Not needed on your PC: QStash can only reach a public address, so a local hub does this part itself.
+
 ---
 
 ## Part 6: Make it an always-on speaker
@@ -268,6 +288,7 @@ It always tries the first model on all your keys before using the next one. To c
 | "Hey Jarvis" doesn't wake it | Frizz Settings → raise **Sensitivity**. |
 | It wakes up by itself | Lower **Sensitivity**. |
 | Spotify says no device | Open Spotify on the tablet and play anything once. |
+| Old "Frizz" playlists pile up in Spotify | Set up QStash (Part 5), or check Vercel's logs for `spotify: could not remove playlist`. |
 | "401 Unauthorized" | The device key on the tablet doesn't match the hub's `FRIZZ_DEVICE_KEY`. |
 | Rate limit / quota error | The free Gemini limit was hit. Wait a bit, add billing in AI Studio, or add more keys (each in its own project, see "Optional: use several Gemini keys"). |
 | Frizz says it can't search the web | `TAVILY_API_KEY` is missing or rejected, or this month's 950 searches are used up (`GET /api/health` shows `search`). |

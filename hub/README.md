@@ -81,12 +81,15 @@ results), and then queues / plays / saves a playlist. It ignores listening histo
 remembers the last 150 suggestions (30 days) so they come back only rarely (about 1 pick in 10 at most, never one of the
 latest 30 unless there are too few new songs). Library calls use `/me/library`, playlist calls use `/playlists/{id}/items`.
 
-Playing a single song: a bare track stops when it ends, so the hub plays it from a NEW one-song private playlist named `Frizz`
-(hidden from the playlist tools), then removes the previous one (`DELETE /me/library`; a removal that fails is retried on the
-next play). A new playlist each time, because Spotify keeps the Autoplay list it made for a playlist and a player can hold an
-outdated copy of one. After starting, the hub checks that the song asked for is the one playing and if not plays it from its
-album instead (the album, then Autoplay), logging a warning. Spotify's Autoplay setting must be on and repeat off. Recommended
-and queued sets do not do this yet.
+Playing a single song: a bare track stops when it ends, so the hub plays it from a one-song private playlist named `Frizz`
+(hidden from the playlist tools). An empty one is always kept ready, so playing only adds the song to it and starts it. After the
+reply is sent (with `QSTASH_TOKEN` set: Upstash QStash calls `POST /api/spotify/housekeeping/<one-time key>` back and retries it;
+otherwise a FastAPI background task, see `Ctx.later`, which a serverless platform may cut off) the hub creates the next empty playlist and removes the previous song's
+one (`DELETE /me/library`). A new playlist for every song, because Spotify keeps the Autoplay list it made for a playlist and a
+player can hold an outdated copy of one. If the background part is cut off, the next play creates its playlist itself and clears
+what was left. Also after the reply: if the player has the playlist but not the song, the song is played from its album instead
+(the album, then Autoplay), with a warning in the log. Spotify's Autoplay setting must be on and repeat off. Recommended and
+queued sets do not do this yet.
 
 ## Gemini notes
 

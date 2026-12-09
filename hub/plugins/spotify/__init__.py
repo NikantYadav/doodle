@@ -53,6 +53,7 @@ _NEW_MUSIC = re.compile(r"\b(new|newest|latest|recent|trending|today|this (?:wee
 DEVICE_SETTLE_SECONDS = 0.7  # tests set this to 0
 VERIFY_POLLS = 6
 VERIFY_SECONDS = 0.7  # between checks that the right song started; tests set this to 0
+EMPTY_POLLS = 3  # this many empty player states in a row = it could not load the playlist
 PLAY_KEY = "spotify:play_ctx"  # {"current": playing Frizz playlist, "old": ids to remove}; once {"ids": [..], "last": n}
 QSTASH_LAST = "spotify:qstash:last"  # what the latest hand-off to QStash did, for /api/health
 PLAY_LAST = "spotify:play:last"  # what the latest song start did and how the check went, for /api/health
@@ -377,7 +378,7 @@ async def check_started(sp: Spotify, context: str, uri: str, pid: str) -> str:
     """What the player did with the playlist we started: "ok"; "wrong" (it loaded our playlist but plays another song or none:
     an outdated copy); "nothing" (no player state at all: it could not load the playlist, which is what a playlist that was only
     just created does); "lag" (still on whatever played before); "newer" (something newer was asked since, leave it alone)."""
-    seen = "lag"
+    seen, empty = "lag", 0
     for _ in range(VERIFY_POLLS):
         await asyncio.sleep(VERIFY_SECONDS)
         try:
@@ -388,8 +389,12 @@ async def check_started(sp: Spotify, context: str, uri: str, pid: str) -> str:
         if uri in (item.get("uri"), (item.get("linked_from") or {}).get("uri")):
             return "ok"
         if not item and not cur.get("context"):
-            seen = "nothing"
-        elif (cur.get("context") or {}).get("uri") == context:
+            seen, empty = "nothing", empty + 1
+            if empty >= EMPTY_POLLS:  # silent for this long: no point waiting for the rest
+                break
+            continue
+        empty = 0
+        if (cur.get("context") or {}).get("uri") == context:
             seen = "wrong"
             if item:
                 break

@@ -498,6 +498,16 @@ def test_player_with_no_state_at_all_gets_the_song_from_its_album(client, sp_env
     assert _qstash_health(client)["play_last"]["check"] == "nothing"
 
 
+def test_a_silent_player_is_given_up_on_after_a_few_empty_polls(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())
+    _play_with_player_states(mock, [{}])
+    call(client, "play", query="new song")
+    polls = len(mock.hits("GET", "/v1/me/player")) - len(mock.hits("GET", "/v1/me/player/devices"))
+    assert polls <= sp_mod.EMPTY_POLLS + 1  # not all of VERIFY_POLLS (one more is the device lookup's own state read, if any)
+    assert _plays(mock) == ["play:sp1", "play:al"]
+
+
 def test_right_song_is_left_alone(client, sp_env, mock):
     import asyncio
     asyncio.run(put_tokens())

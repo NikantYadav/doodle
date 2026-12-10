@@ -116,6 +116,7 @@ fun UiCardView(card: UiCard, modifier: Modifier = Modifier, large: Boolean = fal
     val pal = LocalPalette.current
     when (card.type) {
         "now_playing" -> NowPlayingCard(card, modifier, art = if (large) 168.dp else 104.dp)
+        "song" -> SongCard(card, modifier, art = if (large) 168.dp else 104.dp)
         "list" -> Glass(modifier.fillMaxWidth()) {
             Column(Modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!card.title.isNullOrBlank()) Text(card.title, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = pal.text)
@@ -141,6 +142,27 @@ fun UiCardView(card: UiCard, modifier: Modifier = Modifier, large: Boolean = fal
                 if (!card.title.isNullOrBlank()) Text(card.title, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = pal.text)
                 if (!card.subtitle.isNullOrBlank()) Text(card.subtitle, fontSize = 22.sp, color = pal.textDim, lineHeight = 30.sp)
                 card.items.take(6).forEach { Text(it, fontSize = 20.sp, color = pal.text) }
+            }
+        }
+    }
+}
+
+/** A song named by identify_song: not playing here, so no progress or lyrics. */
+@Composable
+private fun SongCard(card: UiCard, modifier: Modifier, art: Dp) {
+    val pal = LocalPalette.current
+    Glass(modifier.fillMaxWidth()) {
+        Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            dev.frizz.tablet.nowplaying.NowPlayingArt(card, Modifier.size(art).clip(RoundedCornerShape(art * 0.14f)), art)
+            Spacer(Modifier.width(24.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Heard nearby", fontSize = 16.sp, color = pal.accent, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(6.dp))
+                Text(card.title.orEmpty(), fontSize = if (art > 120.dp) 34.sp else 24.sp, fontWeight = FontWeight.SemiBold, color = pal.text,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = if (art > 120.dp) 40.sp else 30.sp)
+                if (!card.subtitle.isNullOrBlank())
+                    Text(card.subtitle, fontSize = if (art > 120.dp) 22.sp else 18.sp, color = pal.textDim, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 4.dp))
             }
         }
     }

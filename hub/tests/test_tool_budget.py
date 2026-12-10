@@ -6,7 +6,7 @@ import registry
 import session
 from ctx import make_ctx
 
-BUDGET_BYTES = 13_650  # real size 13,543 B (screen-by-default prompt, show_panel keep)
+BUDGET_BYTES = 13_800  # real size 13,688 B (screen-by-default prompt, show_panel keep, identify_song)
 
 
 def _setup(monkeypatch, guest=False):
@@ -28,7 +28,7 @@ def test_tool_names_unique_and_new_device_tools_declared(monkeypatch):
     names = [t["name"] for t in s["tools"][0]["functionDeclarations"]]
     assert len(names) == len(set(names))
     for n in ("open_url", "media_control", "close_screen", "set_guest_mode", "lifeos_read", "youtube_play",
-              "find_articles", "open_article", "show_panel", "manage_panels", "set_home"):
+              "find_articles", "open_article", "show_panel", "manage_panels", "set_home", "identify_song"):
         assert n in names, n
     assert "display" not in names
     # old tools keep their names

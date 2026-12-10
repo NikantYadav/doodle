@@ -761,3 +761,19 @@ def test_recommend_based_on_playlist_reads_items(client, sp_env, mock, monkeypat
     mock.add("GET", "/v1/playlists/p1/items", {"items": [{"item": _tr("s1", "Seed Song", "Seed Artist")}, {"track": _tr("s2", "Old Shape", "Other")}]})
     call(client, "recommend", request="more like this", based_on_playlist="gym")
     assert "Seed Song" in prompts[0] and "Old Shape" in prompts[0]
+
+
+def test_missing_player_is_marked_for_the_tablet(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())
+    mock.add("GET", "/v1/me/player/devices", {"devices": []})
+    out = call(client, "resume")
+    assert out["code"] == "spotify_no_device" and "Spotify" in out["error"]
+
+
+def test_player_that_is_listed_but_gone_is_marked_too(client, sp_env, mock):
+    import asyncio
+    asyncio.run(put_tokens())
+    mock.add("GET", "/v1/me/player/devices", {"devices": [{"id": "tab", "name": "Tab", "is_active": False}]})
+    mock.add("PUT", "/v1/me/player", {"error": {"message": "Device not found"}}, status=404)
+    assert call(client, "resume")["code"] == "spotify_no_device"

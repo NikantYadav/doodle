@@ -45,7 +45,9 @@ Tool call: `{"toolCall":{"functionCalls":[{"id","name","args"}]}}` → reply
 `{"toolResponse":{"functionResponses":[{"id","name","response":{...}}]}}`.
 
 ## POST /api/tools/{name}
-Body: `{"args": {...}}` → 200 `{"result": {...}, "ui": {optional card}}` or `{"error": "..."}`.
+Body: `{"args": {...}}` → 200 `{"result": {...}, "ui": {optional card}}` or `{"error": "...", "code"?: "..."}`.
+`code` is set when the tablet can act on the error. `spotify_no_device`: no Spotify player is visible; for a request that
+starts music the tablet opens Spotify, returns to Frizz and repeats the call (needs "Display over other apps").
 `ui` card (optional, shown on tablet ambient screen):
 `{"type":"now_playing"|"list"|"text","title":"...","subtitle":"...","image":"url","items":["..."]}`
 
@@ -57,7 +59,18 @@ Body: `{"args": {...}}` → 200 `{"result": {...}, "ui": {optional card}}` or `{
 - `open_app(name:string)`
 - `stop_listening()` — end the conversation session
 - `get_device_status()` — battery %, charging, wifi
+- `identify_song()` — name the music that can be heard, see "Song recognition"
 Device result shape: `{"ok":true, ...}` / `{"ok":false,"error":"..."}`.
+
+## Song recognition: POST /api/recognize
+Body: raw PCM16 little-endian mono 16 kHz, 3 to 15 s (`application/octet-stream`; outside that: `400`). Replies like a tool
+call: `{"result":{"found":true,"title","artist","album"},"ui":{"type":"song","title","subtitle","image"}}`,
+`{"result":{"found":false}}` or `{"error"}`. The hub computes a fingerprint and asks Shazam (unofficial `shazamio`); the
+audio is not stored. `/api/health` has `recognize: {ok, why, at}` for the last attempt.
+
+Tablet `identify_song`: if a song on the tablet is playing (or was when the conversation began), answer from its media
+session. Otherwise record for the time set in Settings > Music (5, 8 or 12 s) with the voice stream off and without echo or
+noise processing, then post it. `ui.type "song"` is a card of its own, not the now-playing card.
 
 ## GET /api/events?since=<epoch_ms>
 Tablet polls every 30 s. Returns `{"events":[{"id","type":"reminder","text","at"}], "now": epoch_ms}`

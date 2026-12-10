@@ -84,6 +84,12 @@ class HubClient(
         return HubParsing.parseToolResult(exec(r, toolHttp))
     }
 
+    /** Names the song in [pcm] (raw PCM16 mono 16 kHz); the reply has the shape of a tool result. */
+    suspend fun recognize(pcm: ByteArray): ToolResult {
+        val body = pcm.toRequestBody("application/octet-stream".toMediaType())
+        return HubParsing.parseToolResult(exec(builder("/api/recognize").post(body).build(), toolHttp))
+    }
+
     /** [extra] = further query parameters, each starting with "&" (the LifeOS settings). */
     suspend fun events(since: Long, extra: String = ""): EventsResponse =
         HubParsing.parseEvents(exec(req("/api/events?since=$since$extra").get().build()))

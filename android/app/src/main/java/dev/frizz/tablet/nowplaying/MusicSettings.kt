@@ -28,7 +28,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.frizz.tablet.data.Settings
 import dev.frizz.tablet.data.SettingsStore
+import dev.frizz.tablet.tools.SongTool
 import dev.frizz.tablet.ui.LocalPalette
+import dev.frizz.tablet.ui.Segmented
+import dev.frizz.tablet.ui.ToggleRow
 import java.util.Locale
 
 /**
@@ -73,4 +76,12 @@ fun MusicSettingsSection(store: SettingsStore, live: Settings, tick: Int) {
         onValueChangeFinished = { store.save(store.current.copy(lyricsOffsetMs = offset.toInt())) })
     Text("Bluetooth speakers play a little late: move the slider right until the highlighted line matches what you hear.", fontSize = 13.sp, color = pal.textDim)
     Text("Lyrics come from lrclib.net. Only the song title, artist, album and length are sent, nothing else.", fontSize = 13.sp, color = pal.textFaint)
+
+    ToggleRow("Name songs playing nearby (\"what song is this?\")", live.songId) { store.save(store.current.copy(songId = it)) }
+    if (live.songId) {
+        Text("How long to listen", fontSize = 17.sp)
+        Segmented(SongTool.SECONDS.map { "$it s" to "$it" }, "${live.songSeconds}") { store.save(store.current.copy(songSeconds = it.toInt())) }
+        Text("Longer helps in a noisy room. The recording goes to your hub, which sends only an audio fingerprint to Shazam.",
+            fontSize = 13.sp, color = pal.textFaint)
+    }
 }

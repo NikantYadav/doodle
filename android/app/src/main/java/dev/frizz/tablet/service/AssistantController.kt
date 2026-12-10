@@ -2,6 +2,7 @@ package dev.frizz.tablet.service
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.util.Log
@@ -58,9 +59,11 @@ import kotlinx.serialization.json.put
 class AssistantController(private val ctx: Context, private val scope: CoroutineScope) {
     companion object {
         private const val TAG = "AssistantController"
+        /** Long enough for Spotify's first screen to come up and sign in. */
+        private const val SPOTIFY_IN_FRONT_MS = 2_500L
         private const val MAX_RECONNECTS = 2
         private const val WEATHER_REFRESH_MS = 30 * 60_000L
-        private val STALE_WHEN_LATE = setOf("panel", "mood", "keep", "text", "list")
+        private val STALE_WHEN_LATE = setOf("panel", "mood", "keep", "text", "list", "song")
     }
 
     private val settings = SettingsStore.get(ctx)
@@ -86,10 +89,21 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         log = { Log.i(TAG, it) },
     )
 
+    private val playerWake = dev.frizz.tablet.tools.PlayerWake(::startSpotify)
+
+    /** Key of the song the tablet was playing when the conversation began. */
+    @Volatile private var songAtStart: String? = null
+    private val songTool = dev.frizz.tablet.tools.SongTool(
+        enabled = { settings.current.songId }, seconds = { settings.current.songSeconds },
+        ownSong = { dev.frizz.tablet.tools.SongTool.ownSong(nowPlaying.tracker.state.value, songAtStart) },
+        record = ::recordRoom, lookUp = { hub.recognize(it) },
+    )
+
     @Volatile private var toolTargets: Map<String, String> = emptyMap()
     private val dispatcher = ToolDispatcher({ toolTargets }, { n, a ->
         if (n in ScreenTools.NAMES) screenTools.execute(n, a)
         else if (n == dev.frizz.tablet.lyrics.LyricsTool.NAME) lyricsTool.execute(a)
+        else if (n == dev.frizz.tablet.tools.SongTool.NAME) songTool.execute()
         else deviceTools.execute(n, a)
     }, ::hubTool)
 
@@ -287,6 +301,8 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
         // sessionRunning would stay true forever and the wake word would never be re-armed.
         sessionJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
             try {
+                songAtStart = nowPlaying.tracker.state.value               // before ducking, which may pause it
+                    ?.takeIf { it.status == dev.frizz.tablet.nowplaying.Status.PLAYING }?.track?.key
                 duck.begin(dev.frizz.tablet.audio.DuckMode.of(s.duckMode))   // first: before the chime, the mic and any network work
                 wake.stop() // joins the wake thread -> AudioRecord released; only then does the session mic open
                 sounds.stopSpeaking()
@@ -616,7 +632,7 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
     // ---- tools / ui ----------------------------------------------------------------------------------
 
     private suspend fun hubTool(name: String, args: JsonObject): ToolOutcome {
-        val r = hub.callTool(name, args)
+        val r = playerWake.call(name, actionOf(args)) { hub.callTool(name, args) }
         val resp: JsonObject = when {
             r.error != null -> errorJson(r.error)
             r.result != null -> r.result
@@ -629,6 +645,40 @@ class AssistantController(private val ctx: Context, private val scope: Coroutine
             duck.end()                           // full volume from the first second, not when the conversation closes
         }
         return ToolOutcome(resp, r.ui)
+    }
+
+    /** Opens Spotify so that it signs in as a player, then puts Frizz back in front. */
+    private suspend fun startSpotify(): Boolean {
+        val spotify = ctx.packageManager.getLaunchIntentForPackage("com.spotify.music") ?: return false
+        // Without "Display over other apps" Android blocks starting apps from the background, so we could not come back.
+        if (!dev.frizz.tablet.ui.Perms.overlay(ctx)) return false
+        return try {
+            Log.i(TAG, "no Spotify player: starting Spotify")
+            ctx.startActivity(spotify.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            delay(SPOTIFY_IN_FRONT_MS)
+            ctx.startActivity(
+                Intent(ctx, dev.frizz.tablet.ui.MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+            )
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "could not start Spotify", e)
+            false
+        }
+    }
+
+    /** identify_song: lets Frizz finish talking, then records the room while the screen says so. */
+    private suspend fun recordRoom(ms: Int): ByteArray? {
+        withTimeoutOrNull(3_000) { while (player.isPlaying) delay(100) }
+        val listening = UiCard("text", "Listening to the music…")
+        showCard(listening)
+        return try {
+            mic.recordRaw(ms) { AssistantState.micLevel.value = it }
+        } finally {
+            AssistantState.update { if (it.card === listening) it.copy(card = null) else it }
+        }
     }
 
     private fun showCard(card: UiCard) {

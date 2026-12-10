@@ -8,10 +8,15 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 /**
  * Captures 16 kHz mono PCM16 from the mic in ~100 ms chunks (VOICE_COMMUNICATION source, with AEC/NS if present).
  * Must never overlap with [dev.frizz.tablet.wake.WakeWordEngine]: stop() fully releases the AudioRecord.
+ * [recordRaw] borrows the mic from the running stream to record music.
  */
 class MicStreamer {
     companion object {
@@ -26,13 +31,27 @@ class MicStreamer {
     private var record: AudioRecord? = null
     private val effects = mutableListOf<android.media.audiofx.AudioEffect>()
 
+    /** True between start() and stop(), also while [recordRaw] has the mic. */
+    private var wanted = false
+    private var chunkSink: (ByteArray, Int) -> Unit = { _, _ -> }
+    private var levelSink: (Float) -> Unit = {}
+
     val isRunning get() = running
 
     /** Returns false if the mic could not be opened. Callbacks run on the capture thread. */
-    @SuppressLint("MissingPermission")
     @Synchronized
     fun start(onChunk: (ByteArray, Int) -> Unit, onLevel: (Float) -> Unit = {}): Boolean {
         if (running) return true
+        chunkSink = onChunk
+        levelSink = onLevel
+        wanted = open()
+        return wanted
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun open(): Boolean {
+        val onChunk = chunkSink
+        val onLevel = levelSink
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (minBuf <= 0) return false
         val rec = try {
@@ -74,11 +93,55 @@ class MicStreamer {
 
     @Synchronized
     fun stop() {
+        wanted = false
+        close()
+    }
+
+    @Synchronized
+    private fun close() {
         running = false
         val t = thread; thread = null
         if (t != null && t !== Thread.currentThread()) try { t.join(500) } catch (_: InterruptedException) {}
         record?.let { releaseAll(it) }
         record = null
+    }
+
+    /**
+     * Records [ms] of the room for song recognition. The voice stream is off meanwhile and comes back afterwards (unless
+     * stop() was called). VOICE_RECOGNITION and no effects: echo and noise suppression would remove much of the music.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun recordRaw(ms: Int, onLevel: (Float) -> Unit = {}): ByteArray? = withContext(Dispatchers.IO) {
+        close()
+        var rec: AudioRecord? = null
+        try {
+            val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            val r = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, CHUNK_BYTES * 4),
+            )
+            rec = r
+            if (r.state != AudioRecord.STATE_INITIALIZED) return@withContext null
+            r.startRecording()
+            val out = ByteArray(ms / CHUNK_MS * CHUNK_BYTES)
+            var off = 0
+            while (off < out.size) {
+                ensureActive()
+                val n = r.read(out, off, minOf(CHUNK_BYTES, out.size - off))
+                if (n <= 0) return@withContext null
+                onLevel(level(out.copyOfRange(off, off + n), n))
+                off += n
+            }
+            out
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "raw recording failed", e)
+            null
+        } finally {
+            rec?.let { try { it.stop() } catch (_: Exception) {}; it.release() }
+            synchronized(this@MicStreamer) { if (wanted && !running && !open()) Log.e(TAG, "mic did not come back") }
+        }
     }
 
     private fun releaseAll(rec: AudioRecord) {

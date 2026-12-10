@@ -95,10 +95,17 @@ async def health():
         qstash = await qstash_status(st)
     except Exception as e:  # noqa: BLE001  - health must not fail because of this
         qstash = {"error": type(e).__name__}
+    try:
+        from plugins.recognize import last_status
+
+        recognize = await last_status(st)
+    except Exception as e:  # noqa: BLE001
+        recognize = {"error": type(e).__name__}
     return {
         "ok": True,
         "search": search,
         "qstash": qstash,
+        "recognize": recognize,
         "plugins": [p.name for p in reg.enabled_plugins()],
         "plugin_status": {
             s.name: {"enabled": s.enabled, "missing_env": s.missing_env, "error": s.error, "tools": s.tools}
@@ -238,7 +245,7 @@ async def call_tool(name: str, request: Request, background: BackgroundTasks, bo
         for fn in ctx.after:  # housekeeping the plugin asked for: runs after the reply, so the answer is not delayed
             background.add_task(fn)
     if isinstance(out, dict) and out.get("error") and "result" not in out:
-        return {"error": str(out["error"])}
+        return {"error": str(out["error"]), **({"code": out["code"]} if out.get("code") else {})}
     resp = _normalize(out)
     if name in SHOW_AFTER and reg.owner_of("show_panel") is not None:
         resp["result"] = {**resp["result"], "screen": SHOW_HINT}

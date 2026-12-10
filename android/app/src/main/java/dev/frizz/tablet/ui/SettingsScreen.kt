@@ -218,7 +218,7 @@ fun SettingsScreen(store: SettingsStore, onRequestMic: () -> Unit, onClose: () -
                 PermRow("Microphone", Perms.mic(ctx)) { onRequestMic() }
                 PermRow("Ignore battery optimisation", Perms.batteryExempt(ctx)) { launch(ctx, Perms.batteryIntent(ctx)) }
                 PermRow("Modify system settings (brightness)", Perms.writeSettings(ctx)) { launch(ctx, Perms.writeSettingsIntent(ctx)) }
-                PermRow("Display over other apps (boot start, open_app)", Perms.overlay(ctx)) { launch(ctx, Perms.overlayIntent(ctx)) }
+                PermRow("Display over other apps (boot start, open_app, starting Spotify)", Perms.overlay(ctx)) { launch(ctx, Perms.overlayIntent(ctx)) }
                 if (android.os.Build.VERSION.SDK_INT >= 33) PermRow("Notifications", Perms.notifications(ctx)) { onRequestMic() }
             }
             Sec.About -> {

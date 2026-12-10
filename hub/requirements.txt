@@ -3,3 +3,5 @@ google-genai>=1.50
 httpx>=0.27
 python-dotenv>=1.0
 tzdata
+shazamio==0.9.0
+shazamio-core==2.0.0

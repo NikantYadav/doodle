@@ -53,6 +53,8 @@ data class ToolResult(
     val result: JsonObject? = null,
     val ui: UiCard? = null,
     val error: String? = null,
+    /** Machine-readable kind of [error], when the app can do something about it. */
+    val code: String? = null,
 )
 
 data class HubEvent(val id: String, val type: String, val text: String, val at: Long)
@@ -124,6 +126,7 @@ object HubParsing {
                 ?: (o["result"]?.let { JsonObject(mapOf("value" to it)) }),
             ui = parseUiCard(o["ui"]),
             error = err,
+            code = (o["code"] as? JsonPrimitive)?.contentOrNull,
         )
     }
 

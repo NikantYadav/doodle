@@ -84,7 +84,14 @@ log = logging.getLogger("frizz")
 
 
 class SpotifyError(Exception):
-    """Message is spoken-friendly; it is returned to the model as the tool error."""
+    """Message is spoken-friendly; it is returned to the model as the tool error. `code` is for the tablet to act on."""
+
+    def __init__(self, message: str, code: Optional[str] = None):
+        super().__init__(message)
+        self.code = code
+
+
+NO_PLAYER = "spotify_no_device"  # the tablet answers this by starting Spotify and asking again
 
 
 # ============================================================================ OAuth
@@ -236,7 +243,7 @@ class Spotify:
         reason = e.get("reason", "") if isinstance(e, dict) else ""
         low = msg.lower()
         if reason == "NO_ACTIVE_DEVICE" or "no active device" in low or "device not found" in low:
-            return SpotifyError("No Spotify device is active. Open Spotify on the tablet once so it appears.")
+            return SpotifyError("No Spotify device is active. Open Spotify on the tablet once so it appears.", NO_PLAYER)
         if "premium" in low or reason == "PREMIUM_REQUIRED":
             return SpotifyError("Spotify Premium is required for playback control.")
         if "insufficient client scope" in low:
@@ -264,7 +271,7 @@ class Spotify:
             target = next((d for d in devs if not d.get("is_restricted")), None)
         if target is None:
             where = f"'{config.env('SPOTIFY_DEVICE_NAME')}'" if want else "the tablet"
-            raise SpotifyError(f"I can't see a Spotify player. Open Spotify on {where} once so it shows up.")
+            raise SpotifyError(f"I can't see a Spotify player. Open Spotify on {where} once so it shows up.", NO_PLAYER)
         if not target.get("is_active"):
             await self.req("PUT", "/me/player", json={"device_ids": [target["id"]], "play": False})
             await asyncio.sleep(DEVICE_SETTLE_SECONDS)
@@ -680,7 +687,7 @@ class Plugin(BasePlugin):
             {"level": {"type": "integer"}},
             ["level"],
         ),
-        _t("whats_playing", "What is playing on Spotify."),
+        _t("whats_playing", "Spotify account playback state."),
         _t("like_current_song", "Like the current song."),
         _t("unlike_current_song", "Unlike the current song."),
         _t("list_my_playlists", "List the user's playlists."),
@@ -740,7 +747,7 @@ class Plugin(BasePlugin):
                 return {"error": f"unknown tool {name}"}
             return await fn(sp, args)
         except SpotifyError as e:
-            return {"error": str(e)}
+            return {"error": str(e), **({"code": e.code} if e.code else {})}
 
     # ------------------------------------------------------------------ playback
     async def _t_play(self, sp, a):

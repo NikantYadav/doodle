@@ -40,6 +40,7 @@ DEVICE_TOOLS: list[dict] = [
         "parameters": _NONE,
     },
     {"name": "get_device_status", "description": "Battery, charging and wifi status.", "parameters": _NONE},
+    {"name": "identify_song", "description": "'What song is this?': name any music that can be heard. Do not speak first.", "parameters": _NONE},
     {
         "name": "open_url",
         "description": "Open an https page in the in-app web view.",
